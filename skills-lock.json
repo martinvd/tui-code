@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "technical-writer": {
+      "commit": "534d50be1ce5924d3845241bbce375e50d8cc80a",
+      "computedHash": "8dd86859296f0d03e325094aebbf8826e4dfd24a8176f95cb76e39830211d1e6",
+      "skillPath": ".agents/skills/technical-writer/SKILL.md",
+      "source": "vercel-labs/tui",
+      "sourceType": "github"
+    },
+    "tui": {
+      "commit": "534d50be1ce5924d3845241bbce375e50d8cc80a",
+      "computedHash": "c97a6e890833d647ca46f9c9b7b7df0a3513e0bd3b51b3cc4705dff75bc53214",
+      "skillPath": "skills/tui/SKILL.md",
+      "source": "vercel-labs/tui",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
