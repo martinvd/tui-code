@@ -87,11 +87,11 @@ export function createFileTree(root: string) {
     }
     if (!inIgnored) {
       const ignored = ignoredPaths(
-        root,
-        list.map((info) => info.item.value),
+        join(root, path),
+        list.map((info) => info.item.label),
       )
       for (const info of list) {
-        info.ignored = ignored.has(info.item.value)
+        info.ignored = ignored.has(info.item.label)
       }
     }
     return list.sort(byName)

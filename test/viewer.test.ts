@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { after, test } from "node:test"
 import { createTestApp } from "tui"
 import { createViewer, theme } from "../src/viewer.ts"
@@ -306,5 +306,19 @@ test("files and folders git ignores are dimmed, and follow .gitignore edits", as
   writeFileSync(join(root, ".gitignore"), "*.log\n")
   await until(app, () => color("sub") === "#cccccc")
   assert.equal(color("debug.log"), "#6e6e6e")
+  viewer.close()
+})
+
+test("ignored files are dimmed inside a repo opened from the folder above it", async () => {
+  const repo = fixture()
+  execFileSync("git", ["init", "-q"], { cwd: repo })
+  writeFileSync(join(repo, ".gitignore"), "sub/\n")
+  const { app, viewer } = await start(100, 24, dirname(repo))
+  highlight(app, "▸ inner")
+  app.press("enter")
+  app.press("up")
+  const row = explorer(app).findIndex((line) => line.endsWith("▸ sub"))
+  assert.ok(row >= 0, explorer(app).join("\n"))
+  assert.equal(app.cell(explorer(app)[row]?.indexOf("sub") ?? 0, row).fg, "#6e6e6e")
   viewer.close()
 })
