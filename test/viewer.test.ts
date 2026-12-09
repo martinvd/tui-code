@@ -13,7 +13,6 @@ async function start(columns = 100, rows = 24, root = resolve(import.meta.dirnam
     quit = true
   })
   const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: { motion: false } })
-  // The test app has no `redraw`: ask its frame for one, then draw.
   viewer.attach({
     focus: (id) => app.focus(id),
     focused: () => app.focused(),
@@ -140,7 +139,6 @@ test("] steps to the next file and q quits", async () => {
   assert.ok(quitted())
 })
 
-/** outer/{sibling.txt, inner/{a.txt, sub/deep.txt}}, started in `inner`. */
 function fixture() {
   const outer = join(mkdtempSync(join(tmpdir(), "tui-code-")), "outer")
   mkdirSync(join(outer, "inner", "sub"), { recursive: true })
@@ -150,7 +148,6 @@ function fixture() {
   return join(outer, "inner")
 }
 
-/** The explorer's rows, as text. */
 function explorer(app: Awaited<ReturnType<typeof start>>["app"]) {
   return app.screen().map((line) => line.slice(0, 24).trimEnd())
 }
@@ -168,16 +165,13 @@ test("Backspace goes up a folder and keeps your place", async () => {
   assert.ok(rows.includes(" ▾ inner"), rows.join("\n"))
   assert.ok(rows.includes("     a.txt"), rows.join("\n"))
   assert.ok(rows.includes("   sibling.txt"), rows.join("\n"))
-  // The open file stayed open, and the folder you came from is highlighted.
   assert.match(app.screen()[0] ?? "", /a\.txt\s+inner/)
   assert.equal(app.cell(3, rows.indexOf(" ▾ inner")).bg, "#04395e")
-  // So . goes straight back.
   app.press(".")
   assert.match(explorer(app)[0] ?? "", /outer\/inner$/)
   app.press("backspace")
   await viewer.indexed()
   app.settle()
-  // Quick open now searches the parent.
   app.press("ctrl+p")
   app.type("sibling")
   assert.ok(app.find("sibling.txt"), app.screen().join("\n"))
@@ -188,7 +182,6 @@ test("Enter on .. goes up, and . on a folder makes it the root again", async () 
   highlight(app, "..")
   app.press("enter")
   assert.match(explorer(app)[0] ?? "", /\/outer$/)
-  // The folder you came from is highlighted, so . takes you straight back.
   app.press(".")
   const rows = explorer(app)
   assert.match(rows[0] ?? "", /outer\/inner$/)
@@ -212,7 +205,6 @@ test(". on a folder narrows the root, and the open file stays open", async () =>
   assert.ok(app.find("No matching files"), app.screen().join("\n"))
 })
 
-/** Waits for the screen to show something, as the watcher reads folders a moment after they change. */
 async function until(app: Awaited<ReturnType<typeof start>>["app"], ok: () => boolean) {
   for (let i = 0; i < 100 && !ok(); i++) {
     await new Promise((done) => setTimeout(done, 20))
@@ -235,7 +227,6 @@ test("files and folders added or removed outside the app show up in the explorer
     const rows = explorer(app)
     return rows.includes("   new.txt") && rows.includes(" ▸ made") && rows.includes("     deeper.txt")
   })
-  // The open folder stayed open.
   assert.ok(explorer(app).includes(" ▾ sub"))
 
   rmSync(join(root, "new.txt"))
@@ -290,7 +281,6 @@ test("files and folders git ignores are dimmed, and follow .gitignore edits", as
   writeFileSync(join(root, ".gitignore"), "sub/\n*.log\n")
   writeFileSync(join(root, "debug.log"), "noise\n")
   const { app, viewer } = await start(100, 24, root)
-  /** The text color of the explorer row whose text includes `label`. */
   const color = (label: string) => {
     const row = explorer(app).findIndex((line) => line.endsWith(label))
     assert.ok(row >= 0, explorer(app).join("\n"))
@@ -299,11 +289,9 @@ test("files and folders git ignores are dimmed, and follow .gitignore edits", as
   assert.equal(color("debug.log"), "#6e6e6e")
   assert.equal(color("sub"), "#6e6e6e")
   assert.equal(color("a.txt"), "#cccccc")
-  // What's inside an ignored folder is ignored too.
   highlight(app, "▸ sub")
   app.press("enter")
   assert.equal(color("deep.txt"), "#6e6e6e")
-  // The focused highlight stays bright, even on an ignored row.
   assert.equal(color("sub"), "#ffffff")
   app.press("up")
 

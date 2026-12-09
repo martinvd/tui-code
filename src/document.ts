@@ -71,10 +71,6 @@ function read(root: string, path: string): Doc {
   return doc
 }
 
-/**
- * Reads a file once and keeps the most recent ones, so moving between files is instant. Kept by
- * full path: the same relative path names another file once the root changes.
- */
 export function openDoc(root: string, path: string): Doc {
   const key = join(root, path)
   const hit = cache.get(key)
@@ -139,7 +135,6 @@ export function visibleSlice(line: string, skip: number, columns: number): strin
   return out
 }
 
-/** Forgets the files read from `folder`, so the next look reads them again. */
 export function forgetDocs(root: string, folder: string) {
   const at = join(root, folder)
   for (const key of [...cache.keys()]) {

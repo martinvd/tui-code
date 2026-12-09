@@ -38,10 +38,9 @@ const ACCENT = "#3794ff"
 const ROW_FOCUSED = "#04395e"
 const ROW_RESTING = "#37373d"
 const ROW_OPEN = "#2a2d2e"
-/** Files and folders git ignores: dimmer than text, still readable on the open-file row. */
 const IGNORED = "#6e6e6e"
 
-/** Each style typed as tui's own, so a native build passes these objects as they are. */
+// Without this, scriptc types each entry by its own fields and copies it into StyleInput (warning SC6001).
 function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Name, StyleInput> {
   return table
 }
@@ -60,7 +59,6 @@ const style = styles({
   statusKey: { bg: SIDEBAR, fg: TEXT },
   accent: { bg: SIDEBAR, fg: ACCENT },
   rule: { bg: EDITOR, fg: LINE },
-  /** Laid over an explorer row's own background, so only the text dims. */
   ignored: { fg: IGNORED },
 })
 
@@ -77,12 +75,10 @@ export const theme: Theme = {
 
 const HOME = homedir()
 
-/** A path with the home folder as `~`. */
 function shortPath(path: string) {
   return path === HOME || path.startsWith(HOME + sep) ? `~${path.slice(HOME.length)}` : path
 }
 
-/** Cuts text from the left to fit `columns`, marking the cut with `…`. */
 function truncateStart(value: string, columns: number) {
   if (widthOf(value) <= columns) {
     return value
@@ -108,7 +104,6 @@ export interface Host {
  * Pass `view` and `keys` to `runApp`, then `attach` the app it returns.
  */
 export function createViewer(start: string, quit: () => void) {
-  /** The folder the explorer shows. `..` and Backspace move it up, `.` moves it into a folder. */
   let root = start
   let app: Host = { focus: () => false, focused: () => "", redraw: () => {} }
 
@@ -129,14 +124,9 @@ export function createViewer(start: string, quit: () => void) {
     index: 0,
     results: [] as string[],
     all: null as string[] | null,
-    /** Set when files were added or removed: the index is redone the next time quick open shows. */
     stale: false,
   }
 
-  /**
-   * Indexes every file under the root in the background, so Ctrl+P opens at once. An index still
-   * running when the root changes is dropped.
-   */
   function index(keep = false): Promise<string[]> {
     const from = root
     quick.stale = false
@@ -158,10 +148,6 @@ export function createViewer(start: string, quit: () => void) {
 
   let indexed = index()
 
-  /**
-   * Folders the watcher saw change: each is read again, and only what was added or removed changes.
-   * The screen is drawn again only if the tree or the open file changed.
-   */
   function foldersChanged(folders: string[]) {
     let changed = false
     let reopen = false
@@ -177,7 +163,6 @@ export function createViewer(start: string, quit: () => void) {
     }
     if (changed) {
       quick.stale = true
-      // Folders that are gone close; a highlight that's gone moves to its nearest folder still there.
       const left = expanded.filter((folder) => files.node(folder))
       if (left.length !== expanded.length) {
         expanded = left
@@ -216,15 +201,12 @@ export function createViewer(start: string, quit: () => void) {
     open(path)
   }
 
-  /** The row above the root's entries that moves the explorer up. No real entry is named `..`. */
   const UP = ".."
   const UP_ROW: TreeItem = { value: UP, label: ".." }
   let itemsFrom: readonly TreeItem[] = []
   let itemsShown: readonly TreeItem[] = []
-  /** Set when the root changes: the tree then scrolls back to the top, then to the highlight. */
   let scrollToTop = false
 
-  /** The tree's rows: the root's entries, under a `..` row unless the root is the filesystem's. */
   function treeItems(): readonly TreeItem[] {
     const items = files.items()
     if (items !== itemsFrom) {
@@ -234,13 +216,8 @@ export function createViewer(start: string, quit: () => void) {
     return itemsShown
   }
 
-  /**
-   * Shows `next` in the explorer, keeping your place: open folders, the highlight and the open file
-   * carry over. Paths outside `next` leave the tree, but the open file stays open.
-   */
   function setRoot(next: string) {
     const old = root
-    /** A path under the old root as a path under the new one, with `/`. */
     const move = (path: string) => relative(next, join(old, path)).split(sep).join("/")
     const inside = (path: string) => path !== "" && path !== ".." && !path.startsWith("../")
     root = next
@@ -264,10 +241,6 @@ export function createViewer(start: string, quit: () => void) {
     indexed = index()
   }
 
-  /**
-   * Moves the explorer to the parent folder, with the folder you came from open and highlighted,
-   * so `.` goes straight back.
-   */
   function goUp() {
     const parent = dirname(root)
     if (parent === root) {
@@ -280,7 +253,6 @@ export function createViewer(start: string, quit: () => void) {
     highlighted = from
   }
 
-  /** Makes the highlighted folder, or the highlighted file's folder, the root. */
   function goInto() {
     const node = files.node(highlighted)
     if (!node) {
@@ -472,7 +444,6 @@ export function createViewer(start: string, quit: () => void) {
   function drawExplorer(frame: Frame, rect: Rect) {
     paint(frame, rect, style.sidebar)
     const [title, body] = split(rect, "rows", [1, -1])
-    // The root's path, cut from the left when it doesn't fit: its folder faint, its name bright.
     const path = truncateStart(shortPath(root), title.columns - 2)
     const name = basename(root)
     const folder = name && path.endsWith(name) ? path.slice(0, path.length - name.length) : ""
@@ -563,7 +534,6 @@ export function createViewer(start: string, quit: () => void) {
               : SIDEBAR
           const active = current && focused
           const base: StyleInput = { bg, fg: active ? BRIGHT : row.value === UP ? MUTED : TEXT }
-          // Ignored rows dim, but the focused highlight keeps bright text so your row always reads.
           const dim = node?.ignored === true && !active
           const ground = dim ? mergeStyles(base, style.ignored) : base
           paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
@@ -692,7 +662,6 @@ export function createViewer(start: string, quit: () => void) {
   // App
 
   function view(frame: Frame) {
-    // Watch what the explorer shows. Folders it stops showing may go out of date: read on next open.
     for (const folder of watcher.sync(root, expanded)) {
       files.markStale(folder)
     }
@@ -778,12 +747,10 @@ export function createViewer(start: string, quit: () => void) {
 
   return {
     view,
-    /** Settles once every file under the current root is indexed for quick open. */
     indexed: () => indexed,
     attach(host: Host) {
       app = host
     },
-    /** Stops watching the folder. */
     close: () => watcher.close(),
   }
 }

@@ -4,16 +4,12 @@ import { join } from "node:path"
 import type { TreeItem } from "tui"
 import { ignoredPaths } from "./ignored.ts"
 
-/** What the explorer knows about a path besides its tree row. */
 export interface FileInfo {
-  /** The tree row. `value` is the path relative to the root, with `/`. */
   item: TreeItem
   dir: boolean
   /** Whether a folder's entries have been read. */
   loaded: boolean
-  /** A read folder no longer watched, so its entries may be out of date. Read again when it opens. */
   stale?: boolean
-  /** Ignored by git, or inside a folder that is. */
   ignored: boolean
 }
 
@@ -63,18 +59,10 @@ function isDirectory(root: string, path: string, entry: Dirent) {
   }
 }
 
-/**
- * The project's files as a tree whose folders are read the first time they open, so a repo of any
- * size starts at once. `items()` returns a new array whenever a folder is read, so the Tree
- * component sees the change. The rows are plain `TreeItem`s, with what else is known kept beside
- * them: a native build then hands the Tree the very objects it was given, not copies.
- */
 export function createFileTree(root: string) {
   const nodes = new Map<string, FileInfo>()
 
-  /** A folder's entries, sorted, as new rows that are not yet in `nodes`. */
   function scan(path: string): FileInfo[] {
-    // Everything in an ignored folder is ignored too, so git needn't be asked.
     const inIgnored = path !== "" && nodes.get(path)?.ignored === true
     let entries: Dirent[]
     try {
@@ -118,7 +106,6 @@ export function createFileTree(root: string) {
 
   let items: TreeItem[] = read("")
 
-  /** Drops a path and everything under it. */
   function drop(path: string) {
     nodes.delete(path)
     const prefix = `${path}/`
@@ -129,11 +116,6 @@ export function createFileTree(root: string) {
     }
   }
 
-  /**
-   * Reads a read folder again ("" for the root). Entries that are still there keep their rows, so
-   * open folders stay open. Returns whether anything was added or removed: if not, nothing changes
-   * and the tree has nothing to redraw.
-   */
   function refresh(path: string): boolean {
     const node = path ? nodes.get(path) : undefined
     if (path && (!node || !node.dir || !node.loaded)) {
@@ -154,7 +136,6 @@ export function createFileTree(root: string) {
       }
       const old = nodes.get(value)
       if (old && old.dir === info.dir) {
-        // A `.gitignore` edit can change what's ignored without adding or removing anything.
         if (old.ignored !== info.ignored) {
           old.ignored = info.ignored
           changed = true
@@ -185,7 +166,6 @@ export function createFileTree(root: string) {
     return true
   }
 
-  /** Reads a folder's entries if they haven't been read yet, or again if they may be out of date. */
   function load(path: string) {
     const node = nodes.get(path)
     if (!node || !node.dir) {
@@ -207,7 +187,6 @@ export function createFileTree(root: string) {
     node: (path: string) => nodes.get(path),
     load,
     refresh,
-    /** Marks a read folder as possibly out of date, once nothing watches it. */
     markStale(path: string) {
       const node = nodes.get(path)
       if (node?.loaded && node.dir) {
