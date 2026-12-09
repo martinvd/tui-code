@@ -158,7 +158,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       }
       quick.all = all
       if (quick.open) {
-        quick.results = fuzzyFind(all, quick.query, 200)
+        quick.results = search(quick.query)
         app.redraw()
       }
       return all
@@ -224,12 +224,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     across = 0
   }
 
-  /** Opens the settings file in the viewer, wherever it is. The explorer stays where it was. */
+  /**
+   * Opens the settings file in the viewer, wherever it is. The explorer stays where it was.
+   * Returns the part to focus next.
+   */
   function openSettings() {
     // Read it fresh: a save may be newer than the last check for changes.
     forgetDocs(root, dirname(settingsFile))
     open(settingsFile)
-    app.focus("viewer")
+    return "viewer"
   }
 
   /** Opens a file and shows it in the tree: its folders opened, its row highlighted. */
@@ -352,14 +355,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   /**
    * Moves the highlight to the row whose name starts with what was typed. A key that does
-   * something else in the explorer (q . [ ] ,) does that, unless it comes in the middle of a name.
+   * something else in the explorer (q . [ ]) does that, unless it comes in the middle of a name.
    */
   function typeToFind(key: Key): boolean {
     if (key.name !== "char" || key.ctrl || key.alt || key.text === " ") {
       return false
     }
     const now = Date.now()
-    if (now - typedAt > TYPE_PAUSE && "qQ.[],".includes(key.text)) {
+    if (now - typedAt > TYPE_PAUSE && "qQ.[]".includes(key.text)) {
       return false
     }
     typedAt = now
@@ -388,11 +391,29 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
   }
 
+  /**
+   * What quick open runs when its query starts with `>`, as in VS Code. Each returns the part to
+   * focus next.
+   */
+  const commands = new Map<string, () => string>([["Open Settings", openSettings]])
+
+  /** Quick open's query starts with `>` for commands; without it, it searches files. */
+  function inCommands(query: string) {
+    return query.startsWith(">")
+  }
+
+  function search(query: string): string[] {
+    if (inCommands(query)) {
+      return fuzzyFind([...commands.keys()], query.slice(1).trim(), 200)
+    }
+    return fuzzyFind(quick.all ?? [], query, 200)
+  }
+
   function showQuickOpen() {
     quick.open = true
     quick.query = ""
     quick.index = 0
-    quick.results = fuzzyFind(quick.all ?? [], "", 200)
+    quick.results = search("")
     if (quick.stale) {
       indexed = index(true)
     }
@@ -407,10 +428,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   }
 
   function pickQuickOpen() {
-    const path = quick.results[quick.index]
+    const picked = quick.results[quick.index]
     quick.open = false
-    if (path) {
-      reveal(path)
+    const command = inCommands(quick.query) && picked ? commands.get(picked) : undefined
+    if (command) {
+      focusNext = command()
+    } else if (inCommands(quick.query)) {
+      focusNext = openPath ? "viewer" : "files"
+    } else if (picked) {
+      reveal(picked)
       focusNext = "viewer"
     } else {
       focusNext = "files"
@@ -470,14 +496,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           frame,
           {
             id: "quick-search",
-            label: "Open file",
+            label: inCommands(quick.query) ? "Run command" : "Open file",
             value: quick.query,
-            placeholder: "Search files by name",
+            placeholder: "Search files by name, or type > for commands",
             autoFocus: true,
             onValueChange: (value) => {
               quick.query = value
               quick.index = 0
-              quick.results = fuzzyFind(quick.all ?? [], value, 200)
+              quick.results = search(value)
             },
           },
           (input) => Input.Field(input, field),
@@ -485,7 +511,11 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         text(frame, box.x, box.y + 2, "─".repeat(box.columns), mergeStyles(style.overlay, { fg: LINE }))
         const list: Rect = { x: box.x, y: box.y + 3, columns: box.columns, rows: box.rows - 3 }
         if (quick.results.length === 0) {
-          const empty = quick.all ? "No matching files" : "Indexing files…"
+          const empty = inCommands(quick.query)
+            ? "No matching commands"
+            : quick.all
+              ? "No matching files"
+              : "Indexing files…"
         text(frame, list.x + 2, list.y, empty, mergeStyles(style.overlay, { fg: MUTED }))
           return
         }
@@ -527,8 +557,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           if (app.focused().startsWith("files") && foldEmpty(key)) {
             return true
           }
+          // Only some terminals send Ctrl+, (kitty, Ghostty, WezTerm); the command works everywhere.
           if (matchesShortcut(key, "ctrl+,")) {
-            openSettings()
+            app.focus(openSettings())
             return true
           }
           if (!matchesShortcut(key, "ctrl+p")) {
@@ -750,7 +781,6 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           ["[ ]", "prev/next file"],
           ["Esc", "explorer"],
           ["Ctrl+P", "open"],
-          [",", "settings"],
           ["q", "quit"],
         ]
       : [
@@ -760,7 +790,6 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           ["⌫ .", "folder up/into"],
           ["Tab", "viewer"],
           ["Ctrl+P", "open"],
-          [",", "settings"],
           ["q", "quit"],
         ]
     let x = rect.x + 1
@@ -829,10 +858,6 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
     if (key.name === "char" && key.text === "[") {
       step(-1)
-      return true
-    }
-    if (key.name === "char" && key.alone && key.text === ",") {
-      openSettings()
       return true
     }
     if (app.focused().startsWith("files")) {

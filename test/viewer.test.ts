@@ -418,15 +418,18 @@ test("a settings warning shows in the status bar until a key is pressed", async 
   assert.match(app.screen().at(-1) as string, /expand/)
 })
 
-test(", opens the settings file in the viewer and leaves the explorer where it was", async () => {
+test("> in quick open runs commands, and Open Settings opens the settings file", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tui-code-settings-"))
   const file = join(dir, "settings.json")
   process.env.TUI_CODE_SETTINGS = file
   try {
     const { app } = await start()
-    app.press(",")
+    app.press("ctrl+p")
+    app.type(">set")
+    assert.ok(app.find("Open Settings"), app.screen().join("\n"))
+    app.press("enter")
     app.settle()
-    assert.equal(app.focused().startsWith("viewer"), true)
+    assert.ok(app.focused().startsWith("viewer"), app.focused())
     assert.match(app.screen().join("\n"), /No settings yet/)
     assert.match(app.screen().join("\n"), /tui-code/, "the explorer still shows the repo")
 
@@ -434,12 +437,31 @@ test(", opens the settings file in the viewer and leaves the explorer where it w
     app.press("escape")
     app.press("ctrl+,")
     app.settle()
-    assert.match(app.screen().join("\n"), /"editor\.tabSize": 2/)
-    assert.match(app.screen().join("\n"), /settings\.json/)
+    assert.match(app.screen().join("\n"), /"editor\.tabSize": 2/, "Ctrl+, opens it too")
+    assert.ok(app.focused().startsWith("viewer"), app.focused())
   } finally {
     delete process.env.TUI_CODE_SETTINGS
     rmSync(dir, { recursive: true })
   }
+})
+
+test("quick open says when no command matches, and Escape leaves it", async () => {
+  const { app } = await start()
+  app.press("ctrl+p")
+  app.type(">zzz")
+  assert.match(app.screen().join("\n"), /No matching commands/)
+  app.press("enter")
+  app.settle()
+  assert.doesNotMatch(app.screen().join("\n"), /No matching commands/)
+  assert.ok(app.focused().startsWith("files"), app.focused())
+})
+
+test(", is no longer a shortcut: the explorer types it like any other character", async () => {
+  const { app } = await start()
+  app.press(",")
+  app.settle()
+  assert.ok(app.focused().startsWith("files"), app.focused())
+  assert.doesNotMatch(app.screen().join("\n"), /settings\.json/)
 })
 
 test("saving the settings file applies it at once", async () => {

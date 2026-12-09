@@ -13,8 +13,9 @@ $ npm test
 | Where    | Key                                        | Does                                                          |
 | -------- | ------------------------------------------ | ------------------------------------------------------------- |
 | Anywhere | `Ctrl+P`                                   | Fuzzy-search every file and open one                          |
+| Anywhere | `Ctrl+P` then `>`                          | Run a command, such as Open Settings                          |
 | Anywhere | `[` `]`                                    | Open the previous or next file in the explorer                |
-| Anywhere | `,` or `Ctrl+,`                            | Open the settings file                                        |
+| Anywhere | `Ctrl+,`                                   | Open the settings file, in terminals that send it             |
 | Anywhere | `Tab`                                      | Switch between the explorer and the file                      |
 | Anywhere | `q`                                        | Quit                                                          |
 | Explorer | `↑` `↓`                                    | Move the highlight and preview each file you pass             |
@@ -62,7 +63,8 @@ and so is every setting in it. Like VS Code's `settings.json`, it allows comment
 }
 ```
 
-Press `,` to open the settings file in the viewer. The explorer stays where it was. Some terminals,
-such as kitty, Ghostty and WezTerm, also send `Ctrl+,`. Changes apply as soon as you save the file, with no restart. If a setting is
-wrong, the status bar says so until you press a key, and that setting keeps its default. The app
-never writes to the file.
+To open the settings file in the viewer, press `Ctrl+P`, type `>settings` and press `Enter`. The
+explorer stays where it was. In kitty, Ghostty and WezTerm, `Ctrl+,` opens it too; most other
+terminals don't send that key. Changes apply as soon as you save the file, with no restart. If a
+setting is wrong, the status bar says so until you press a key, and that setting keeps its default.
+The app never writes to the file.
