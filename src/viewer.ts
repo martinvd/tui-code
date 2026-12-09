@@ -1,5 +1,6 @@
 import { homedir } from "node:os"
-import { basename, dirname, join, relative, sep } from "node:path"
+import { existsSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
 import {
   createTypeahead,
   defaultTheme,
@@ -24,6 +25,7 @@ import {
 import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import { fuzzyFind } from "./fuzzy.ts"
+import { settingsPath } from "./settings.ts"
 import { watchFolders } from "./watch.ts"
 
 // Colors: one page, one raised sidebar, one overlay, greys for text, one accent.
@@ -77,6 +79,18 @@ export const theme: Theme = {
 }
 
 const HOME = homedir()
+
+/** Shown in place of the settings file before there is one. */
+const SETTINGS_HINT = [
+  "No settings yet. Create this file to change them, for example:",
+  "",
+  "{",
+  "  // Columns between tab stops",
+  '  "editor.tabSize": 2,',
+  "  // Names to hide; .git and .DS_Store are hidden already",
+  '  "files.exclude": { "node_modules": true },',
+  "}",
+]
 
 function shortPath(path: string) {
   return path === HOME || path.startsWith(HOME + sep) ? `~${path.slice(HOME.length)}` : path
@@ -195,6 +209,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     across = 0
   }
 
+  /** Opens the settings file in the viewer, wherever it is. The explorer stays where it was. */
+  function openSettings() {
+    const file = settingsPath()
+    // Its folder isn't watched, so read it fresh each time.
+    forgetDocs(root, dirname(file))
+    open(file)
+    app.focus("viewer")
+  }
+
   /** Opens a file and shows it in the tree: its folders opened, its row highlighted. */
   function reveal(path: string) {
     const folders = files.ancestors(path)
@@ -226,7 +249,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   function setRoot(next: string) {
     const old = root
     leftFrom = ""
-    const move = (path: string) => relative(next, join(old, path)).split(sep).join("/")
+    const move = (path: string) =>
+      isAbsolute(path) ? path : relative(next, join(old, path)).split(sep).join("/")
     const inside = (path: string) => path !== "" && path !== ".." && !path.startsWith("../")
     root = next
     files = createFileTree(root)
@@ -314,14 +338,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   /**
    * Moves the highlight to the row whose name starts with what was typed. A key that does
-   * something else in the explorer (q . [ ]) does that, unless it comes in the middle of a name.
+   * something else in the explorer (q . [ ] ,) does that, unless it comes in the middle of a name.
    */
   function typeToFind(key: Key): boolean {
     if (key.name !== "char" || key.ctrl || key.alt || key.text === " ") {
       return false
     }
     const now = Date.now()
-    if (now - typedAt > TYPE_PAUSE && "qQ.[]".includes(key.text)) {
+    if (now - typedAt > TYPE_PAUSE && "qQ.[],".includes(key.text)) {
       return false
     }
     typedAt = now
@@ -489,6 +513,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           if (app.focused().startsWith("files") && foldEmpty(key)) {
             return true
           }
+          if (matchesShortcut(key, "ctrl+,")) {
+            openSettings()
+            return true
+          }
           if (!matchesShortcut(key, "ctrl+p")) {
             return false
           }
@@ -638,7 +666,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       if (slash > 0) {
         const room = header.x + header.columns - (x + 3)
         if (room > 3) {
-          text(frame, x + 2, header.y, truncate(openPath.slice(0, slash), room), style.tabPath)
+          text(frame, x + 2, header.y, truncate(shortPath(openPath.slice(0, slash)), room), style.tabPath)
         }
       }
     }
@@ -667,7 +695,13 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             return
           }
           if (doc.notice) {
-            text(frame, x + 2, y + 1, truncate(doc.notice, columns - 2), style.notice)
+            const missingSettings = openPath === settingsPath() && !existsSync(openPath)
+            const notice = missingSettings ? SETTINGS_HINT : [doc.notice]
+            notice.forEach((line, row) => {
+              if (row + 1 < rows) {
+                text(frame, x + 2, y + 1 + row, truncate(line, columns - 2), style.notice)
+              }
+            })
             return
           }
           const gutter = Math.max(3, String(lines.length).length) + 2
@@ -702,6 +736,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           ["[ ]", "prev/next file"],
           ["Esc", "explorer"],
           ["Ctrl+P", "open"],
+          [",", "settings"],
           ["q", "quit"],
         ]
       : [
@@ -711,6 +746,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           ["⌫ .", "folder up/into"],
           ["Tab", "viewer"],
           ["Ctrl+P", "open"],
+          [",", "settings"],
           ["q", "quit"],
         ]
     let x = rect.x + 1
@@ -781,6 +817,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       step(-1)
       return true
     }
+    if (key.name === "char" && key.alone && key.text === ",") {
+      openSettings()
+      return true
+    }
     if (app.focused().startsWith("files")) {
       if (key.name === "backspace") {
         goUp()
@@ -808,7 +848,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const inViewer = app.focused().startsWith("viewer")
     if (inViewer) {
       if (key.name === "escape") {
-        if (openPath) {
+        if (openPath && files.node(openPath)) {
           highlighted = openPath
         }
         app.focus("files")

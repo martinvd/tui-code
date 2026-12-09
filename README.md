@@ -14,6 +14,7 @@ $ npm test
 | -------- | ------------------------------------------ | ------------------------------------------------------------- |
 | Anywhere | `Ctrl+P`                                   | Fuzzy-search every file and open one                          |
 | Anywhere | `[` `]`                                    | Open the previous or next file in the explorer                |
+| Anywhere | `,` or `Ctrl+,`                            | Open the settings file                                        |
 | Anywhere | `Tab`                                      | Switch between the explorer and the file                      |
 | Anywhere | `q`                                        | Quit                                                          |
 | Explorer | `↑` `↓`                                    | Move the highlight and preview each file you pass             |
@@ -61,5 +62,6 @@ and so is every setting in it. Like VS Code's `settings.json`, it allows comment
 }
 ```
 
-The app reads the file when it starts. If a setting is wrong, the status bar says so until you press
+Press `,` to open the settings file in the viewer. The explorer stays where it was. Some terminals,
+such as kitty, Ghostty and WezTerm, also send `Ctrl+,`. The app reads the file when it starts. If a setting is wrong, the status bar says so until you press
 a key, and that setting keeps its default. The app never writes to the file.

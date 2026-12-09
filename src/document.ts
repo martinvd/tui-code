@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, resolve } from "node:path"
 import { codePointWidth } from "tui"
 import { settings } from "./settings.ts"
 
@@ -32,7 +32,7 @@ function sizeLabel(bytes: number) {
 function read(root: string, path: string): Doc {
   const doc: Doc = { path, lines: [], notice: "", bytes: 0, width: 0 }
   try {
-    const stat = statSync(join(root, path))
+    const stat = statSync(resolve(root, path))
     doc.bytes = stat.size
     if (!stat.isFile()) {
       doc.notice = "Not a regular file."
@@ -42,7 +42,7 @@ function read(root: string, path: string): Doc {
       doc.notice = `This file is ${sizeLabel(stat.size)}, too large to show.`
       return doc
     }
-    const buffer = readFileSync(join(root, path))
+    const buffer = readFileSync(resolve(root, path))
     if (buffer.subarray(0, 8000).includes(0)) {
       doc.notice = `Binary file, ${sizeLabel(stat.size)}.`
       return doc
@@ -66,13 +66,17 @@ function read(root: string, path: string): Doc {
     // Tabs widen a line; the bound only needs to be generous, not exact.
     doc.width = width * 2
   } catch (error) {
-    doc.notice = `Can't read this file: ${(error as Error).message}`
+    doc.notice =
+      (error as { code?: string }).code === "ENOENT"
+        ? "This file doesn't exist."
+        : `Can't read this file: ${(error as Error).message}`
   }
   return doc
 }
 
+/** The file at `path`, relative to `root` or absolute. */
 export function openDoc(root: string, path: string): Doc {
-  const key = join(root, path)
+  const key = resolve(root, path)
   const hit = cache.get(key)
   if (hit) {
     cache.delete(key)
@@ -136,7 +140,7 @@ export function visibleSlice(line: string, skip: number, columns: number): strin
 }
 
 export function forgetDocs(root: string, folder: string) {
-  const at = join(root, folder)
+  const at = resolve(root, folder)
   for (const key of [...cache.keys()]) {
     if (dirname(key) === at) {
       cache.delete(key)

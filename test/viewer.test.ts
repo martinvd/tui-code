@@ -416,3 +416,27 @@ test("a settings warning shows in the status bar until a key is pressed", async 
   assert.doesNotMatch(app.screen().at(-1) as string, /colour/)
   assert.match(app.screen().at(-1) as string, /expand/)
 })
+
+test(", opens the settings file in the viewer and leaves the explorer where it was", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-settings-"))
+  const file = join(dir, "settings.json")
+  process.env.TUI_CODE_SETTINGS = file
+  try {
+    const { app } = await start()
+    app.press(",")
+    app.settle()
+    assert.equal(app.focused().startsWith("viewer"), true)
+    assert.match(app.screen().join("\n"), /No settings yet/)
+    assert.match(app.screen().join("\n"), /tui-code/, "the explorer still shows the repo")
+
+    writeFileSync(file, `{\n  // two columns\n  "editor.tabSize": 2,\n}\n`)
+    app.press("escape")
+    app.press("ctrl+,")
+    app.settle()
+    assert.match(app.screen().join("\n"), /"editor\.tabSize": 2/)
+    assert.match(app.screen().join("\n"), /settings\.json/)
+  } finally {
+    delete process.env.TUI_CODE_SETTINGS
+    rmSync(dir, { recursive: true })
+  }
+})
