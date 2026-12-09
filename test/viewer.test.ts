@@ -322,3 +322,30 @@ test("ignored files are dimmed inside a repo opened from the folder above it", a
   assert.equal(app.cell(explorer(app)[row]?.indexOf("sub") ?? 0, row).fg, "#6e6e6e")
   viewer.close()
 })
+
+test("typing a name in the explorer moves to it, and q . [ ] still work once you stop", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "tui-code-"))
+  mkdirSync(join(folder, "assets"))
+  for (const name of ["apple.txt", "apricot.txt", "banana.txt", "quince.txt"]) {
+    writeFileSync(join(folder, name), `${name}\n`)
+  }
+  const { app, quitted } = await start(100, 24, folder)
+  const current = () => {
+    const rows = explorer(app)
+    return rows.find((_, y) => y > 0 && app.cell(3, y).bg === "#04395e")?.trim()
+  }
+  app.type("apr")
+  assert.equal(current(), "apricot.txt")
+  assert.match(app.screen()[0] ?? "", /apricot\.txt/)
+  app.type("a")
+  assert.equal(current(), "▸ assets", "a typed again starts over with the next name")
+  app.type("q")
+  assert.equal(current(), "quince.txt", "q in the middle of typing searches")
+  assert.ok(!quitted())
+  await new Promise((done) => setTimeout(done, 600))
+  app.type("b")
+  assert.equal(current(), "banana.txt", "after a pause, typing starts a new name")
+  await new Promise((done) => setTimeout(done, 600))
+  app.press("q")
+  assert.ok(quitted(), "q on its own still quits")
+})

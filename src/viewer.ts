@@ -1,6 +1,7 @@
 import { homedir } from "node:os"
 import { basename, dirname, join, relative, sep } from "node:path"
 import {
+  createTypeahead,
   defaultTheme,
   definePrimitive,
   type Frame,
@@ -276,6 +277,37 @@ export function createViewer(start: string, quit: () => void) {
 
   /** The files visible in the tree, in order: what `[` and `]` step through. */
   let visibleFiles: string[] = []
+  /** Every row visible in the tree but `..`, in order: what typing a name searches. */
+  let visibleRows: string[] = []
+  const labels = new Map<string, string>()
+
+  // Typing a name moves to it, as in Finder. Keys typed less than this far apart add up.
+  const TYPE_PAUSE = 500
+  const typeahead = createTypeahead({ timeout: TYPE_PAUSE })
+  let typedAt = 0
+
+  /**
+   * Moves the highlight to the row whose name starts with what was typed. A key that does
+   * something else in the explorer (q . [ ]) does that, unless it comes in the middle of a name.
+   */
+  function typeToFind(key: Key): boolean {
+    if (key.name !== "char" || key.ctrl || key.alt || key.text === " ") {
+      return false
+    }
+    const now = Date.now()
+    if (now - typedAt > TYPE_PAUSE && "qQ.[]".includes(key.text)) {
+      return false
+    }
+    typedAt = now
+    const found = typeahead.find(visibleRows, (value) => labels.get(value) ?? value, highlighted, key)
+    if (found !== null) {
+      highlighted = found
+      if (files.node(found)?.dir === false) {
+        open(found)
+      }
+    }
+    return true
+  }
 
   function step(direction: 1 | -1) {
     if (visibleFiles.length === 0) {
@@ -512,7 +544,14 @@ export function createViewer(start: string, quit: () => void) {
         const rows = tree.api.rows()
         const focused = app.focused().startsWith("files")
         visibleFiles = []
+        visibleRows = []
+        labels.clear()
         for (const row of rows) {
+          if (row.value === UP) {
+            continue
+          }
+          visibleRows.push(row.value)
+          labels.set(row.value, row.label)
           if (files.node(row.value)?.dir === false) {
             visibleFiles.push(row.value)
           }
@@ -693,6 +732,9 @@ export function createViewer(start: string, quit: () => void) {
   }
 
   function keys(key: Key): boolean {
+    if (app.focused().startsWith("files") && typeToFind(key)) {
+      return true
+    }
     if (key.name === "char" && key.alone && (key.text === "q" || key.text === "Q")) {
       quit()
       return true
