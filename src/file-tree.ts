@@ -10,6 +10,8 @@ export interface FileInfo {
   dir: boolean
   /** Whether a folder's entries have been read. */
   loaded: boolean
+  /** A read folder no longer watched, so its entries may be out of date. Read again when it opens. */
+  stale?: boolean
 }
 
 /** Never shown, never walked. */
@@ -67,7 +69,8 @@ function isDirectory(root: string, path: string, entry: Dirent) {
 export function createFileTree(root: string) {
   const nodes = new Map<string, FileInfo>()
 
-  function read(path: string): TreeItem[] {
+  /** A folder's entries, sorted, as new rows that are not yet in `nodes`. */
+  function scan(path: string): FileInfo[] {
     let entries: Dirent[]
     try {
       entries = readdirSync(join(root, path), { withFileTypes: true })
@@ -87,19 +90,92 @@ export function createFileTree(root: string) {
         // An unread folder gets one placeholder child, so the tree draws it as one that opens.
         children: dir ? [{ value: `${value}/\u0000`, label: "…" }] : undefined,
       }
-      const info: FileInfo = { item, dir, loaded: !dir }
-      nodes.set(value, info)
-      list.push(info)
+      list.push({ item, dir, loaded: !dir })
     }
-    return list.sort(byName).map((info) => info.item)
+    return list.sort(byName)
+  }
+
+  function read(path: string): TreeItem[] {
+    return scan(path).map((info) => {
+      nodes.set(info.item.value, info)
+      return info.item
+    })
   }
 
   let items: TreeItem[] = read("")
 
-  /** Reads a folder's entries if they haven't been read yet. */
+  /** Drops a path and everything under it. */
+  function drop(path: string) {
+    nodes.delete(path)
+    const prefix = `${path}/`
+    for (const key of nodes.keys()) {
+      if (key.startsWith(prefix)) {
+        nodes.delete(key)
+      }
+    }
+  }
+
+  /**
+   * Reads a read folder again ("" for the root). Entries that are still there keep their rows, so
+   * open folders stay open. Returns whether anything was added or removed: if not, nothing changes
+   * and the tree has nothing to redraw.
+   */
+  function refresh(path: string): boolean {
+    const node = path ? nodes.get(path) : undefined
+    if (path && (!node || !node.dir || !node.loaded)) {
+      return false
+    }
+    if (node) {
+      node.stale = false
+    }
+    const before = path ? (node?.item.children ?? []) : items
+    const fresh = scan(path)
+    let changed = fresh.length !== before.length
+    const kept = new Set<string>()
+    const next = fresh.map((info, at) => {
+      const value = info.item.value
+      kept.add(value)
+      if (before[at]?.value !== value) {
+        changed = true
+      }
+      const old = nodes.get(value)
+      if (old && old.dir === info.dir) {
+        return old.item
+      }
+      changed = true
+      if (old) {
+        drop(value)
+      }
+      nodes.set(value, info)
+      return info.item
+    })
+    if (!changed) {
+      return false
+    }
+    for (const item of before) {
+      if (!kept.has(item.value)) {
+        drop(item.value)
+      }
+    }
+    if (node) {
+      node.item.children = next
+      items = items.slice()
+    } else {
+      items = next
+    }
+    return true
+  }
+
+  /** Reads a folder's entries if they haven't been read yet, or again if they may be out of date. */
   function load(path: string) {
     const node = nodes.get(path)
-    if (!node || !node.dir || node.loaded) {
+    if (!node || !node.dir) {
+      return
+    }
+    if (node.loaded) {
+      if (node.stale) {
+        refresh(path)
+      }
       return
     }
     node.item.children = read(path)
@@ -111,6 +187,14 @@ export function createFileTree(root: string) {
     items: () => items,
     node: (path: string) => nodes.get(path),
     load,
+    refresh,
+    /** Marks a read folder as possibly out of date, once nothing watches it. */
+    markStale(path: string) {
+      const node = nodes.get(path)
+      if (node?.loaded && node.dir) {
+        node.stale = true
+      }
+    },
     /** Reads every folder on the way to `path` and returns them, outermost first. */
     ancestors(path: string): string[] {
       const parts = path.split("/")

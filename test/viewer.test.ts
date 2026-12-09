@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
@@ -12,7 +12,15 @@ async function start(columns = 100, rows = 24, root = resolve(import.meta.dirnam
     quit = true
   })
   const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: { motion: false } })
-  viewer.attach(app)
+  // The test app has no `redraw`: ask its frame for one, then draw.
+  viewer.attach({
+    focus: (id) => app.focus(id),
+    focused: () => app.focused(),
+    redraw: () => {
+      app.frame.redraw()
+      app.settle()
+    },
+  })
   await viewer.indexed()
   app.settle()
   return { app, viewer, quitted: () => quit }
@@ -201,4 +209,76 @@ test(". on a folder narrows the root, and the open file stays open", async () =>
   app.press("ctrl+p")
   app.type("a.txt")
   assert.ok(app.find("No matching files"), app.screen().join("\n"))
+})
+
+/** Waits for the screen to show something, as the watcher reads folders a moment after they change. */
+async function until(app: Awaited<ReturnType<typeof start>>["app"], ok: () => boolean) {
+  for (let i = 0; i < 100 && !ok(); i++) {
+    await new Promise((done) => setTimeout(done, 20))
+    app.settle()
+  }
+  assert.ok(ok(), app.screen().join("\n"))
+}
+
+test("files and folders added or removed outside the app show up in the explorer", async () => {
+  const root = fixture()
+  const { app, viewer } = await start(100, 24, root)
+  highlight(app, "▸ sub")
+  app.press("enter")
+  assert.ok(explorer(app).includes("     deep.txt"))
+
+  writeFileSync(join(root, "new.txt"), "fresh\n")
+  mkdirSync(join(root, "made"))
+  writeFileSync(join(root, "sub", "deeper.txt"), "deeper\n")
+  await until(app, () => {
+    const rows = explorer(app)
+    return rows.includes("   new.txt") && rows.includes(" ▸ made") && rows.includes("     deeper.txt")
+  })
+  // The open folder stayed open.
+  assert.ok(explorer(app).includes(" ▾ sub"))
+
+  rmSync(join(root, "new.txt"))
+  rmSync(join(root, "sub"), { recursive: true })
+  await until(app, () => {
+    const rows = explorer(app)
+    return !rows.includes("   new.txt") && !rows.some((row) => row.includes("sub"))
+  })
+  viewer.close()
+})
+
+test("the open file shows its new contents when it changes on disk", async () => {
+  const root = fixture()
+  const { app, viewer } = await start(100, 24, root)
+  highlight(app, "a.txt")
+  assert.match(app.screen().join("\n"), /alpha/)
+  writeFileSync(join(root, "a.txt"), "changed on disk\n")
+  await until(app, () => app.screen().join("\n").includes("changed on disk"))
+  viewer.close()
+})
+
+test("quick open finds a file added while the app runs", async () => {
+  const root = fixture()
+  const { app, viewer } = await start(100, 24, root)
+  writeFileSync(join(root, "later.txt"), "later\n")
+  await until(app, () => explorer(app).includes("   later.txt"))
+  app.press("ctrl+p")
+  await viewer.indexed()
+  app.settle()
+  app.type("later")
+  assert.ok(app.find("later.txt"), app.screen().join("\n"))
+  viewer.close()
+})
+
+test("a closed folder isn't watched, but shows what changed when it opens again", async () => {
+  const root = fixture()
+  const { app, viewer } = await start(100, 24, root)
+  highlight(app, "▸ sub")
+  app.press("enter")
+  app.press("enter")
+  assert.ok(explorer(app).includes(" ▸ sub"))
+  writeFileSync(join(root, "sub", "while-closed.txt"), "hi\n")
+  await new Promise((done) => setTimeout(done, 200))
+  app.press("enter")
+  assert.ok(explorer(app).includes("     while-closed.txt"), app.screen().join("\n"))
+  viewer.close()
 })

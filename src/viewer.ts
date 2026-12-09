@@ -20,9 +20,10 @@ import {
   truncate,
   widthOf,
 } from "tui"
-import { type Doc, describe, openDoc, visibleSlice } from "./document.ts"
+import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import { fuzzyFind } from "./fuzzy.ts"
+import { watchFolders } from "./watch.ts"
 
 // Colors: one page, one raised sidebar, one overlay, greys for text, one accent.
 const EDITOR = "#1e1e1e"
@@ -124,15 +125,20 @@ export function createViewer(start: string, quit: () => void) {
     index: 0,
     results: [] as string[],
     all: null as string[] | null,
+    /** Set when files were added or removed: the index is redone the next time quick open shows. */
+    stale: false,
   }
 
   /**
    * Indexes every file under the root in the background, so Ctrl+P opens at once. An index still
    * running when the root changes is dropped.
    */
-  function index(): Promise<string[]> {
+  function index(keep = false): Promise<string[]> {
     const from = root
-    quick.all = null
+    quick.stale = false
+    if (!keep) {
+      quick.all = null
+    }
     return listAllFiles(from).then((all) => {
       if (root !== from) {
         return all
@@ -147,6 +153,45 @@ export function createViewer(start: string, quit: () => void) {
   }
 
   let indexed = index()
+
+  /**
+   * Folders the watcher saw change: each is read again, and only what was added or removed changes.
+   * The screen is drawn again only if the tree or the open file changed.
+   */
+  function foldersChanged(folders: string[]) {
+    let changed = false
+    let reopen = false
+    const openFolder = openPath.includes("/") ? openPath.slice(0, openPath.lastIndexOf("/")) : ""
+    for (const folder of folders) {
+      forgetDocs(root, folder)
+      if (openPath && folder === openFolder) {
+        reopen = true
+      }
+      if (files.refresh(folder)) {
+        changed = true
+      }
+    }
+    if (changed) {
+      quick.stale = true
+      // Folders that are gone close; a highlight that's gone moves to its nearest folder still there.
+      const left = expanded.filter((folder) => files.node(folder))
+      if (left.length !== expanded.length) {
+        expanded = left
+      }
+      if (highlighted !== UP && !files.node(highlighted)) {
+        let path = highlighted
+        while (path.includes("/") && !files.node(path)) {
+          path = path.slice(0, path.lastIndexOf("/"))
+        }
+        highlighted = files.node(path) ? path : (files.items()[0]?.value ?? "")
+      }
+    }
+    if (changed || reopen) {
+      app.redraw()
+    }
+  }
+
+  const watcher = watchFolders(foldersChanged)
 
   function open(path: string) {
     if (path === openPath) {
@@ -275,6 +320,9 @@ export function createViewer(start: string, quit: () => void) {
     quick.query = ""
     quick.index = 0
     quick.results = fuzzyFind(quick.all ?? [], "", 200)
+    if (quick.stale) {
+      indexed = index(true)
+    }
   }
 
   /** A part to focus once the frame without the quick-open layer is drawn: inside it, nothing else can be. */
@@ -637,6 +685,10 @@ export function createViewer(start: string, quit: () => void) {
   // App
 
   function view(frame: Frame) {
+    // Watch what the explorer shows. Folders it stops showing may go out of date: read on next open.
+    for (const folder of watcher.sync(root, expanded)) {
+      files.markStale(folder)
+    }
     Shell.Root(frame, { id: "shell", agent: "hidden" }, (shell) =>
       Shell.Screen(shell, frame.rect, () => drawScreen(frame)),
     )
@@ -724,5 +776,7 @@ export function createViewer(start: string, quit: () => void) {
     attach(host: Host) {
       app = host
     },
+    /** Stops watching the folder. */
+    close: () => watcher.close(),
   }
 }

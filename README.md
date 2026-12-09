@@ -35,3 +35,8 @@ In iTerm2 and Terminal.app, hold Option instead.
 The explorer reads a folder when you open it. The viewer keeps the 32 most recent files in memory
 and draws only the lines on screen. Files over 16 MB and binary files show a note instead of their
 contents.
+
+Changes made outside the app show up as they happen: files and folders added or removed, and the
+open file's contents. Only the root and the folders open in the explorer are watched, each on its
+own, so a large repo costs no more than a small one. A closed folder is read again when you open it.
+Where a folder can't be watched, such as on some network drives, the app checks it every 2 seconds.

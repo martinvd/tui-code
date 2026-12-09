@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { codePointWidth } from "tui"
 
 /** An open file: its lines, or why it can't be shown. */
@@ -137,4 +137,14 @@ export function visibleSlice(line: string, skip: number, columns: number): strin
     column += width
   }
   return out
+}
+
+/** Forgets the files read from `folder`, so the next look reads them again. */
+export function forgetDocs(root: string, folder: string) {
+  const at = join(root, folder)
+  for (const key of [...cache.keys()]) {
+    if (dirname(key) === at) {
+      cache.delete(key)
+    }
+  }
 }
