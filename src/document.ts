@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { codePointWidth } from "tui"
+import { settings } from "./settings.ts"
 
 /** An open file: its lines, or why it can't be shown. */
 export interface Doc {
@@ -15,7 +16,6 @@ export interface Doc {
 
 const MAX_BYTES = 16 * 1024 * 1024
 const CACHE_SIZE = 32
-const TAB = 4
 
 const cache = new Map<string, Doc>()
 
@@ -113,7 +113,7 @@ export function visibleSlice(line: string, skip: number, columns: number): strin
     }
     const code = char.codePointAt(0) as number
     if (char === "\t") {
-      const stop = TAB - (column % TAB)
+      const stop = settings.tabSize - (column % settings.tabSize)
       for (let space = 0; space < stop; space++) {
         if (column >= skip && column < end) {
           out += " "

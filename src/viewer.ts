@@ -40,6 +40,7 @@ const ROW_FOCUSED = "#04395e"
 const ROW_RESTING = "#37373d"
 const ROW_OPEN = "#2a2d2e"
 const IGNORED = "#6e6e6e"
+const WARNING = "#cca700"
 
 // Without this, scriptc types each entry by its own fields and copies it into StyleInput (warning SC6001).
 function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Name, StyleInput> {
@@ -57,6 +58,7 @@ const style = styles({
   tab: { bg: EDITOR, fg: BRIGHT },
   tabPath: { bg: EDITOR, fg: MUTED },
   status: { bg: SIDEBAR, fg: MUTED },
+  warning: { bg: SIDEBAR, fg: WARNING },
   statusKey: { bg: SIDEBAR, fg: TEXT },
   accent: { bg: SIDEBAR, fg: ACCENT },
   rule: { bg: EDITOR, fg: LINE },
@@ -104,8 +106,10 @@ export interface Host {
  * A repo viewer for the folder at `root`: an explorer on the left, the open file on the right.
  * Pass `view` and `keys` to `runApp`, then `attach` the app it returns.
  */
-export function createViewer(start: string, quit: () => void) {
+export function createViewer(start: string, quit: () => void, warnings: readonly string[] = []) {
   let root = start
+  /** Shown in the status bar until the first key press: problems with the settings file. */
+  let warning = warnings.join(" · ")
   let app: Host = { focus: () => false, focused: () => "", redraw: () => {} }
 
   let files = createFileTree(root)
@@ -481,6 +485,7 @@ export function createViewer(start: string, quit: () => void) {
       Screen: part("screen", {
         trap: true,
         keysFirst: (key) => {
+          warning = ""
           if (app.focused().startsWith("files") && foldEmpty(key)) {
             return true
           }
@@ -685,6 +690,10 @@ export function createViewer(start: string, quit: () => void) {
 
   function drawStatus(frame: Frame, rect: Rect) {
     paint(frame, rect, style.status)
+    if (warning) {
+      text(frame, rect.x + 1, rect.y, truncate(warning, rect.columns - 2), style.warning)
+      return
+    }
     const inViewer = app.focused().startsWith("viewer")
     const hints: [string, string][] = inViewer
       ? [

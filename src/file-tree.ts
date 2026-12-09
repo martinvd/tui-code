@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { TreeItem } from "tui"
 import { ignoredPaths } from "./ignored.ts"
+import { settings } from "./settings.ts"
 
 export interface FileInfo {
   item: TreeItem
@@ -12,9 +13,6 @@ export interface FileInfo {
   stale?: boolean
   ignored: boolean
 }
-
-/** Never shown, never walked. */
-const HIDDEN = new Set([".git", ".DS_Store"])
 
 /** Skipped by the quick-open walk: big, generated, and rarely what you want to open. */
 const SKIP_WALK = new Set([
@@ -72,7 +70,7 @@ export function createFileTree(root: string) {
     }
     const list: FileInfo[] = []
     for (const entry of entries) {
-      if (HIDDEN.has(entry.name)) {
+      if (settings.exclude.has(entry.name)) {
         continue
       }
       const value = path ? `${path}/${entry.name}` : entry.name
@@ -223,7 +221,7 @@ export async function listAllFiles(root: string): Promise<string[]> {
       continue
     }
     for (const entry of entries) {
-      if (HIDDEN.has(entry.name)) {
+      if (settings.exclude.has(entry.name)) {
         continue
       }
       const value = path ? `${path}/${entry.name}` : entry.name

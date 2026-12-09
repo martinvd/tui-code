@@ -14,11 +14,15 @@ after(() => {
   }
 })
 
-async function start(columns = 100, rows = 24, root = resolve(import.meta.dirname, "..")) {
+async function start(columns = 100, rows = 24, root = resolve(import.meta.dirname, ".."), warnings: string[] = []) {
   let quit = false
-  const viewer = createViewer(root, () => {
-    quit = true
-  })
+  const viewer = createViewer(
+    root,
+    () => {
+      quit = true
+    },
+    warnings,
+  )
   viewers.push(viewer)
   const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: { motion: false } })
   viewer.attach({
@@ -403,4 +407,12 @@ test("Right on .. goes back to the row Left came from", async () => {
   app.press("right")
   assert.equal(current(), "▸ sub", "back on the folder, still closed")
   assert.match(explorer(app)[0] ?? "", /outer\/inner$/)
+})
+
+test("a settings warning shows in the status bar until a key is pressed", async () => {
+  const { app } = await start(100, 24, undefined, ['Unknown setting "colour" (in settings.json)'])
+  assert.match(app.screen().at(-1) as string, /Unknown setting "colour"/)
+  app.press("down")
+  assert.doesNotMatch(app.screen().at(-1) as string, /colour/)
+  assert.match(app.screen().at(-1) as string, /expand/)
 })

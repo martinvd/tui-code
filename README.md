@@ -40,3 +40,26 @@ Changes made outside the app show up as they happen: files and folders added or 
 open file's contents. Only the root and the folders open in the explorer are watched, each on its
 own, so a large repo costs no more than a small one. A closed folder is read again when you open it.
 Where a folder can't be watched, such as on some network drives, the app checks it every 2 seconds.
+
+## Settings
+
+Settings live in `~/.config/tui-code/settings.json`, or `$XDG_CONFIG_HOME/tui-code/settings.json`
+if you set `XDG_CONFIG_HOME`. Set `TUI_CODE_SETTINGS` to use another file. The file is optional,
+and so is every setting in it. Like VS Code's `settings.json`, it allows comments and trailing commas.
+
+```jsonc
+{
+  // Columns between tab stops. 1 to 16, default 4.
+  "editor.tabSize": 2,
+
+  // Names of files and folders to hide from the explorer and quick open.
+  // .git and .DS_Store are hidden by default. Set one to false to show it.
+  "files.exclude": {
+    "node_modules": true,
+    ".git": false,
+  },
+}
+```
+
+The app reads the file when it starts. If a setting is wrong, the status bar says so until you press
+a key, and that setting keeps its default. The app never writes to the file.
