@@ -140,6 +140,73 @@ export function parseSettings(source: string, path = "settings.json"): { setting
   return { settings: result, warnings: warnings.map((warning) => `${warning} (in ${tilde(path)})`) }
 }
 
+/** Where a top-level key is in a settings file's text, with its comments blanked out. */
+interface Spot {
+  /** The text with comments and trailing commas turned to spaces: indexes match the original. */
+  plain: string
+  /** Where the key's opening quote is, or -1 when it isn't there. */
+  keyAt: number
+  /** Where its value starts (just after the colon) and ends (at the comma or brace after it). */
+  valueAt: number
+  valueEnd: number
+  /** Where the object's closing brace is. */
+  close: number
+}
+
+/** Finds the top-level `key`. Throws when the text isn't a valid settings object. */
+function locate(source: string, key: string): Spot {
+  const plain = stripJsonc(source)
+  const data: unknown = JSON.parse(plain)
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new Error("Settings should be an object")
+  }
+  const quoted = JSON.stringify(key)
+  const spot: Spot = { plain, keyAt: -1, valueAt: -1, valueEnd: -1, close: -1 }
+  let depth = 0
+  for (let at = 0; at < plain.length; at++) {
+    const char = plain[at] as string
+    // The value ends at the first comma or closing brace back at the object's own depth.
+    if (spot.valueAt >= 0 && spot.valueEnd < 0 && depth === 1 && (char === "," || char === "}")) {
+      spot.valueEnd = at
+    }
+    if (char === '"') {
+      let end = at + 1
+      while (end < plain.length && plain[end] !== '"') {
+        end += plain[end] === "\\" ? 2 : 1
+      }
+      if (depth === 1 && spot.keyAt < 0) {
+        let colon = end + 1
+        while (/\s/.test(plain[colon] ?? "")) {
+          colon++
+        }
+        if (plain[colon] === ":" && plain.slice(at, end + 1) === quoted) {
+          spot.keyAt = at
+          spot.valueAt = colon + 1
+        }
+      }
+      at = end
+    } else if (char === "{" || char === "[") {
+      depth++
+    } else if (char === "}" || char === "]") {
+      depth--
+      if (depth === 0) {
+        spot.close = at
+        break
+      }
+    }
+  }
+  return spot
+}
+
+/** Moves `at` back over whitespace in `text`, to the last character that isn't. */
+function backOverSpace(text: string, at: number) {
+  let index = at
+  while (index >= 0 && /\s/.test(text[index] as string)) {
+    index--
+  }
+  return index
+}
+
 /**
  * The text of a settings file with the top-level `key` set to `value`, keeping everything else as
  * it was, comments included. A key that's there has its value replaced; a new one goes at the end.
@@ -151,62 +218,17 @@ export function setSetting(source: string, key: string, value: unknown): string 
   if (source.trim() === "") {
     return `{\n  ${quoted}: ${json}\n}\n`
   }
-  // Comments become spaces, so an index in `plain` is the same index in `source`.
-  const plain = stripJsonc(source)
-  const data: unknown = JSON.parse(plain)
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    throw new Error("Settings should be an object")
-  }
-  // Where the key's value starts and ends, and where the object closes.
-  let depth = 0
-  let close = -1
-  let valueAt = -1
-  let found: [number, number] | null = null
-  for (let at = 0; at < plain.length; at++) {
-    const char = plain[at] as string
-    // The value ends at the first comma or closing brace back at the object's own depth.
-    if (valueAt >= 0 && found === null && depth === 1 && (char === "," || char === "}")) {
-      found = [valueAt, at]
-    }
-    if (char === '"') {
-      let end = at + 1
-      while (end < plain.length && plain[end] !== '"') {
-        end += plain[end] === "\\" ? 2 : 1
-      }
-      if (depth === 1 && valueAt < 0) {
-        let colon = end + 1
-        while (/\s/.test(plain[colon] ?? "")) {
-          colon++
-        }
-        if (plain[colon] === ":" && plain.slice(at, end + 1) === quoted) {
-          valueAt = colon + 1
-        }
-      }
-      at = end
-    } else if (char === "{" || char === "[") {
-      depth++
-    } else if (char === "}" || char === "]") {
-      depth--
-      if (depth === 0) {
-        close = at
-        break
-      }
-    }
-  }
-  if (found) {
-    const [from, to] = found
+  const { plain, keyAt, valueAt, valueEnd, close } = locate(source, key)
+  if (keyAt >= 0) {
     // Measured in `plain`, so a comment next to the old value stays.
-    const text = plain.slice(from, to)
+    const text = plain.slice(valueAt, valueEnd)
     const lead = text.length - text.trimStart().length
     const trail = text.length - text.trimEnd().length
-    return source.slice(0, from + lead) + json + source.slice(to - trail)
+    return source.slice(0, valueAt + lead) + json + source.slice(valueEnd - trail)
   }
   // A new key: indented like the first one, after the last thing in the object.
   const indent = /\n([ \t]+)"/.exec(source)?.[1] ?? "  "
-  let last = close - 1
-  while (last >= 0 && /\s/.test(plain[last] as string)) {
-    last--
-  }
+  let last = backOverSpace(plain, close - 1)
   // `plain` has a trailing comma blanked out; the new entry goes after it.
   for (let at = last + 1; at < close; at++) {
     if (source[at] === "," && plain[at] === " ") {
@@ -225,20 +247,68 @@ export function setSetting(source: string, key: string, value: unknown): string 
 }
 
 /**
+ * The text of a settings file without the top-level `key`, keeping everything else as it was. Its
+ * line goes too, with any comment at the end of it. Throws when the text isn't a valid settings
+ * object; text without the key comes back as it was.
+ */
+export function removeSetting(source: string, key: string): string {
+  if (source.trim() === "") {
+    return source
+  }
+  const { plain, keyAt, valueEnd } = locate(source, key)
+  if (keyAt < 0) {
+    return source
+  }
+  let from = keyAt
+  let to = valueEnd
+  // The comma after it goes with it. The last one takes the comma before it instead.
+  let comma = -1
+  if (plain[to] === ",") {
+    to++
+  } else {
+    to = backOverSpace(plain, to - 1) + 1
+    const before = backOverSpace(plain, keyAt - 1)
+    if (plain[before] === ",") {
+      comma = before
+    }
+  }
+  // Its whole line, when it has one to itself; a comment after it on that line goes too.
+  const lineStart = source.lastIndexOf("\n", from - 1) + 1
+  const ownLine = plain.slice(lineStart, from).trim() === ""
+  let lineEnd = source.indexOf("\n", to)
+  lineEnd = lineEnd < 0 ? source.length : lineEnd
+  if (plain.slice(to, lineEnd).trim() === "") {
+    to = ownLine ? Math.min(source.length, lineEnd + 1) : lineEnd
+    from = ownLine ? lineStart : from
+  }
+  if (comma < 0) {
+    return source.slice(0, from) + source.slice(to)
+  }
+  return source.slice(0, comma) + source.slice(comma + 1, from) + source.slice(to)
+}
+
+/**
  * Sets the top-level `key` to `value` in the settings file at `path`, creating the file and its
- * folder if need be. Returns a warning instead when the file can't be read or isn't valid.
+ * folder if need be; `undefined` removes the key instead. Returns a warning when the file can't be
+ * read or isn't valid, and leaves it alone.
  */
 export function saveSetting(path: string, key: string, value: unknown): string {
   let source = ""
   try {
     source = readFileSync(path, "utf8")
   } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT" && value === undefined) {
+      return ""
+    }
     if ((error as { code?: string }).code !== "ENOENT") {
       return `Can't save ${key}: ${(error as Error).message}`
     }
   }
   try {
-    const next = setSetting(source, key, value)
+    const next = value === undefined ? removeSetting(source, key) : setSetting(source, key, value)
+    if (next === source) {
+      return ""
+    }
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, next)
     return ""

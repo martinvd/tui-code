@@ -825,6 +825,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   /** A drag of the border under way: the width it has made so far, and whether it moved at all. */
   const drag = { on: false, width: 0, moved: false }
+  /** When the border was last pressed, to tell a double-click. Terminals report only presses. */
+  let borderPressedAt = 0
+  const DOUBLE_CLICK = 400
 
   /**
    * The explorer's width: the one being dragged, else the one in the settings, else about a fifth
@@ -846,18 +849,36 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     warning = saveSetting(settingsFile, "workbench.sideBar.width", drag.width)
   }
 
+  /** Goes back to the width that suits the screen, and takes the width out of the settings file. */
+  function resetWidth() {
+    drag.on = false
+    if (settings.sideBarWidth === 0) {
+      return
+    }
+    settings.sideBarWidth = 0
+    warning = saveSetting(settingsFile, "workbench.sideBar.width", undefined)
+  }
+
   const Resize = definePrimitive({
     name: "resize",
     state: (): Record<string, never> => ({}),
     api: (): Record<string, never> => ({}),
     slots: (part, Root) => ({
       Root,
-      // The border itself: a press on it starts a drag.
+      // The border itself: a press on it starts a drag, and a double-click resets the width.
       Handle: part("handle", {
         mouse: (key, handle) => {
           if (key.mouse?.action !== "press" || key.mouse.button !== "left") {
             return false
           }
+          const now = Date.now()
+          // The first click of the two must not have dragged.
+          if (now - borderPressedAt < DOUBLE_CLICK && !drag.moved) {
+            borderPressedAt = 0
+            resetWidth()
+            return true
+          }
+          borderPressedAt = now
           drag.on = true
           drag.moved = false
           drag.width = handle.rect.x

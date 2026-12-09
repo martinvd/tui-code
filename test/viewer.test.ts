@@ -9,11 +9,13 @@ import { defaultSettings, useSettings } from "../src/settings.ts"
 import { createViewer, theme } from "../src/viewer.ts"
 
 const viewers: { close: () => void }[] = []
-after(() => {
-  for (const viewer of viewers) {
+/** Stops the viewers started so far, so none reloads a settings file a test is about to delete. */
+function stopViewers() {
+  for (const viewer of viewers.splice(0)) {
     viewer.close()
   }
-})
+}
+after(stopViewers)
 
 async function start(columns = 100, rows = 24, root = resolve(import.meta.dirname, ".."), warnings: string[] = []) {
   let quit = false
@@ -441,6 +443,7 @@ test("> in quick open runs commands, and Open Settings opens the settings file",
     assert.ok(app.focused().startsWith("viewer"), app.focused())
   } finally {
     delete process.env.TUI_CODE_SETTINGS
+    stopViewers()
     rmSync(dir, { recursive: true })
   }
 })
@@ -495,6 +498,7 @@ test("saving the settings file applies it at once", async () => {
   } finally {
     delete process.env.TUI_CODE_SETTINGS
     useSettings(defaultSettings())
+    stopViewers()
     rmSync(dir, { recursive: true })
   }
 })
@@ -546,6 +550,7 @@ test("dragging the border resizes the explorer and saves its width to the settin
   } finally {
     delete process.env.TUI_CODE_SETTINGS
     useSettings(defaultSettings())
+    stopViewers()
     rmSync(dir, { recursive: true })
   }
 })
@@ -560,5 +565,38 @@ test("the width from the settings is used, but leaves the file room", async () =
     assert.equal(border(app), 30)
   } finally {
     useSettings(defaultSettings())
+  }
+})
+
+test("double-clicking the border resets the width and takes it out of the settings", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-reset-"))
+  const file = join(dir, "settings.json")
+  writeFileSync(file, `{\n  "editor.tabSize": 4,\n  "workbench.sideBar.width": 40, // mine\n}\n`)
+  process.env.TUI_CODE_SETTINGS = file
+  const click = (x: number) => mouse("press", x, 5) + mouse("release", x, 5)
+  try {
+    useSettings({ ...defaultSettings(), sideBarWidth: 40 })
+    const { app } = await start()
+    assert.equal(border(app), 40)
+
+    // Two clicks far apart are not a double-click.
+    app.input(click(40))
+    await new Promise((done) => setTimeout(done, 450))
+    app.input(click(40))
+    assert.equal(border(app), 40)
+
+    app.input(click(40))
+    assert.equal(border(app), 24, "back to about a fifth of the screen")
+    assert.equal(readFileSync(file, "utf8"), `{\n  "editor.tabSize": 4\n}\n`)
+
+    // A drag and then a quick click isn't one either.
+    app.input(mouse("press", 24, 5) + mouse("drag", 30, 5) + mouse("release", 30, 5))
+    app.input(click(30))
+    assert.equal(border(app), 30)
+  } finally {
+    delete process.env.TUI_CODE_SETTINGS
+    useSettings(defaultSettings())
+    stopViewers()
+    rmSync(dir, { recursive: true })
   }
 })

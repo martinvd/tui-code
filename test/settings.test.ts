@@ -9,6 +9,7 @@ import {
   loadSettings,
   parseSettings,
   settings,
+  removeSetting,
   saveSetting,
   setSetting,
   settingsPath,
@@ -128,6 +129,34 @@ test("saving a setting creates the file, and leaves a broken one alone", () => {
     writeFileSync(broken, "{ oops")
     assert.match(saveSetting(broken, "workbench.sideBar.width", 30), /Can't save workbench\.sideBar\.width/)
     assert.equal(readFileSync(broken, "utf8"), "{ oops")
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("removing a setting takes its line, and keeps the file valid", () => {
+  const key = "workbench.sideBar.width"
+  assert.equal(removeSetting(`{\n  "workbench.sideBar.width": 30\n}\n`, key), `{\n}\n`)
+  assert.equal(
+    removeSetting(`{\n  "workbench.sideBar.width": 30, // mine\n  "editor.tabSize": 2\n}\n`, key),
+    `{\n  "editor.tabSize": 2\n}\n`,
+  )
+  // The last one takes the comma before it, but not the comment there.
+  assert.equal(
+    removeSetting(`{\n  "editor.tabSize": 2, // two\n  "workbench.sideBar.width": 30\n}\n`, key),
+    `{\n  "editor.tabSize": 2 // two\n}\n`,
+  )
+  assert.equal(removeSetting(`{ "editor.tabSize": 2, "workbench.sideBar.width": 30 }`, key), `{ "editor.tabSize": 2  }`)
+  assert.equal(removeSetting(`{ "editor.tabSize": 2 }`, key), `{ "editor.tabSize": 2 }`)
+  assert.throws(() => removeSetting("{ oops", key))
+})
+
+test("removing a setting from no file creates none", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-remove-"))
+  try {
+    const file = join(dir, "settings.json")
+    assert.equal(saveSetting(file, "workbench.sideBar.width", undefined), "")
+    assert.throws(() => readFileSync(file))
   } finally {
     rmSync(dir, { recursive: true })
   }
