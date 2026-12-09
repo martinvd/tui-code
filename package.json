@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test test/",
     "dev": "node app.ts",
     "build": "scriptc build app.ts -o app",
     "start": "./app"

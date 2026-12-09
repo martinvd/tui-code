@@ -1,0 +1,585 @@
+import { basename } from "node:path"
+import {
+  defaultTheme,
+  definePrimitive,
+  type Frame,
+  Input,
+  type Key,
+  matchesShortcut,
+  mergeStyles,
+  paint,
+  type Rect,
+  ScrollArea,
+  split,
+  type StyleInput,
+  text,
+  type Theme,
+  Tree,
+  truncate,
+  widthOf,
+} from "tui"
+import { type Doc, describe, openDoc, visibleSlice } from "./document.ts"
+import { createFileTree, listAllFiles } from "./file-tree.ts"
+import { fuzzyFind } from "./fuzzy.ts"
+
+// Colors: one page, one raised sidebar, one overlay, greys for text, one accent.
+const EDITOR = "#1e1e1e"
+const SIDEBAR = "#181818"
+const OVERLAY = "#252526"
+const LINE = "#2b2b2b"
+const TEXT = "#cccccc"
+const BRIGHT = "#ffffff"
+const MUTED = "#858585"
+const FAINT = "#5a5a5a"
+const ACCENT = "#3794ff"
+const ROW_FOCUSED = "#04395e"
+const ROW_RESTING = "#37373d"
+const ROW_OPEN = "#2a2d2e"
+
+const style = {
+  editor: { bg: EDITOR, fg: TEXT },
+  sidebar: { bg: SIDEBAR, fg: TEXT },
+  overlay: { bg: OVERLAY, fg: TEXT },
+  gutter: { bg: EDITOR, fg: FAINT },
+  notice: { bg: EDITOR, fg: MUTED, italic: true },
+  title: { bg: SIDEBAR, fg: MUTED, bold: true },
+  tab: { bg: EDITOR, fg: BRIGHT },
+  tabPath: { bg: EDITOR, fg: MUTED },
+  status: { bg: SIDEBAR, fg: MUTED },
+  statusKey: { bg: SIDEBAR, fg: TEXT },
+  accent: { bg: SIDEBAR, fg: ACCENT },
+  rule: { bg: EDITOR, fg: LINE },
+} satisfies Record<string, StyleInput>
+
+export const theme: Theme = {
+  ...defaultTheme,
+  primary: { fg: ACCENT, bold: true },
+  muted: { fg: FAINT },
+  highlight: { bg: ROW_FOCUSED, fg: BRIGHT },
+  selected: {},
+  border: { fg: LINE },
+  match: { fg: ACCENT, bold: true },
+  surface: { bg: OVERLAY },
+}
+
+// ---------------------------------------------------------------------------------------------
+// State
+/** What the viewer needs from the running app: `runApp`'s app or a test app. */
+export interface Host {
+  focus(id: string): boolean
+  focused(): string
+  redraw(): void
+}
+
+/**
+ * A repo viewer for the folder at `root`: an explorer on the left, the open file on the right.
+ * Pass `view` and `keys` to `runApp`, then `attach` the app it returns.
+ */
+export function createViewer(ROOT: string, quit: () => void) {
+  const ROOT_NAME = basename(ROOT) || ROOT
+  let app: Host = { focus: () => false, focused: () => "", redraw: () => {} }
+
+
+  const files = createFileTree(ROOT)
+  let expanded: readonly string[] = []
+  let highlighted = files.items()[0]?.value ?? ""
+  /** The file shown on the right, or "" before one is opened. */
+  let openPath = ""
+  /** Where each file was scrolled to, so going back to it lands where you left. */
+  const offsets = new Map<string, number>()
+  let across = 0
+  /** The viewer's last height, for half-page jumps. */
+  let viewRows = 1
+
+  const quick = {
+    open: false,
+    query: "",
+    index: 0,
+    results: [] as string[],
+    all: null as string[] | null,
+  }
+
+  // Index every file in the background from the start, so Ctrl+P opens at once.
+  const indexed = listAllFiles(ROOT).then((all) => {
+    quick.all = all
+    if (quick.open) {
+      quick.results = fuzzyFind(all, quick.query, 200)
+      app.redraw()
+    }
+    return all
+  })
+
+  function open(path: string) {
+    if (path === openPath) {
+      return
+    }
+    openPath = path
+    across = 0
+  }
+
+  /** Opens a file and shows it in the tree: its folders opened, its row highlighted. */
+  function reveal(path: string) {
+    const folders = files.ancestors(path)
+    const missing = folders.filter((folder) => !expanded.includes(folder))
+    if (missing.length > 0) {
+      expanded = [...expanded, ...missing]
+    }
+    highlighted = path
+    open(path)
+  }
+
+  function toggleFolder(path: string) {
+    if (expanded.includes(path)) {
+      expanded = expanded.filter((value) => value !== path)
+    } else {
+      files.load(path)
+      expanded = [...expanded, path]
+    }
+  }
+
+  /** The files visible in the tree, in order: what `[` and `]` step through. */
+  let visibleFiles: string[] = []
+
+  function step(direction: 1 | -1) {
+    if (visibleFiles.length === 0) {
+      return
+    }
+    const at = visibleFiles.indexOf(openPath || highlighted)
+    const next =
+      at < 0
+        ? visibleFiles[direction > 0 ? 0 : visibleFiles.length - 1]
+        : visibleFiles[(at + direction + visibleFiles.length) % visibleFiles.length]
+    if (next) {
+      highlighted = next
+      open(next)
+    }
+  }
+
+  function showQuickOpen() {
+    quick.open = true
+    quick.query = ""
+    quick.index = 0
+    quick.results = fuzzyFind(quick.all ?? [], "", 200)
+  }
+
+  /** A part to focus once the frame without the quick-open layer is drawn: inside it, nothing else can be. */
+  let focusNext = ""
+
+  function hideQuickOpen() {
+    quick.open = false
+    focusNext = openPath ? "viewer" : "files"
+  }
+
+  function pickQuickOpen() {
+    const path = quick.results[quick.index]
+    quick.open = false
+    if (path) {
+      reveal(path)
+      focusNext = "viewer"
+    } else {
+      focusNext = "files"
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Quick open: a modal layer that takes the arrows, Enter and Escape before its input does.
+
+  const QuickOpen = definePrimitive({
+    name: "quick-open",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      Layer: part("layer", {
+        trap: true,
+        keys: (key) => {
+          const count = quick.results.length
+          if (key.name === "escape") {
+            hideQuickOpen()
+            return true
+          }
+          if (key.name === "enter") {
+            pickQuickOpen()
+            return true
+          }
+          if (key.name === "up" || matchesShortcut(key, "ctrl+k")) {
+            quick.index = count ? (quick.index - 1 + count) % count : 0
+            return true
+          }
+          if (key.name === "down" || matchesShortcut(key, "ctrl+j")) {
+            quick.index = count ? (quick.index + 1) % count : 0
+            return true
+          }
+          return false
+        },
+      }),
+    }),
+  })
+
+  function drawQuickOpen(frame: Frame) {
+    const width = Math.min(80, frame.rect.columns - 4)
+    const height = Math.min(18, frame.rect.rows - 4)
+    const box: Rect = {
+      x: Math.floor((frame.rect.columns - width) / 2),
+      y: 2,
+      columns: width,
+      rows: height,
+    }
+    QuickOpen.Root(frame, { id: "quick-open", agent: "hidden" }, (root) =>
+      QuickOpen.Layer(root, box, () => {
+        paint(frame, box, style.overlay)
+        const field: Rect = { x: box.x + 2, y: box.y + 1, columns: box.columns - 4, rows: 1 }
+        text(frame, box.x + 1, field.y, "›", mergeStyles(style.overlay, { fg: ACCENT }))
+        Input.Root(
+          frame,
+          {
+            id: "quick-search",
+            label: "Open file",
+            value: quick.query,
+            placeholder: "Search files by name",
+            autoFocus: true,
+            onValueChange: (value) => {
+              quick.query = value
+              quick.index = 0
+              quick.results = fuzzyFind(quick.all ?? [], value, 200)
+            },
+          },
+          (input) => Input.Field(input, field),
+        )
+        text(frame, box.x, box.y + 2, "─".repeat(box.columns), mergeStyles(style.overlay, { fg: LINE }))
+        const list: Rect = { x: box.x, y: box.y + 3, columns: box.columns, rows: box.rows - 3 }
+        if (quick.results.length === 0) {
+          const empty = quick.all ? "No matching files" : "Indexing files…"
+        text(frame, list.x + 2, list.y, empty, mergeStyles(style.overlay, { fg: MUTED }))
+          return
+        }
+        const first = Math.max(0, Math.min(quick.index - list.rows + 1, quick.results.length - list.rows))
+        const top = Math.max(0, Math.min(first, quick.index))
+        for (let row = 0; row < list.rows && top + row < quick.results.length; row++) {
+          const path = quick.results[top + row] as string
+          const on = top + row === quick.index
+          const ground = on ? { bg: ROW_FOCUSED, fg: BRIGHT } : style.overlay
+          const y = list.y + row
+          paint(frame, { x: list.x, y, columns: list.columns, rows: 1 }, ground)
+          const slash = path.lastIndexOf("/")
+          const name = path.slice(slash + 1)
+          const folder = slash >= 0 ? path.slice(0, slash) : ""
+          const x = text(frame, list.x + 2, y, truncate(name, list.columns - 4), ground)
+          if (folder) {
+            const room = list.x + list.columns - 2 - (x + 1)
+            if (room > 3) {
+              text(frame, x + 1, y, truncate(folder, room), mergeStyles(ground, { fg: on ? TEXT : MUTED }))
+            }
+          }
+        }
+      }),
+    )
+  }
+
+  // The whole screen as one layer: it hears Ctrl+P before the focused part (the tree would take
+  // it as "up"), and then every key no part took.
+  const Shell = definePrimitive({
+    name: "shell",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      Screen: part("screen", {
+        trap: true,
+        keysFirst: (key) => {
+          if (!matchesShortcut(key, "ctrl+p")) {
+            return false
+          }
+          showQuickOpen()
+          return true
+        },
+        // Keys the focused part didn't take. An open layer keeps its keys from `runApp`'s handler.
+        keys: (key) => keys(key),
+      }),
+    }),
+  })
+
+  // ---------------------------------------------------------------------------------------------
+  // Explorer
+
+  function drawExplorer(frame: Frame, rect: Rect) {
+    paint(frame, rect, style.sidebar)
+    const [title, body] = split(rect, "rows", [1, -1])
+    text(frame, title.x + 1, title.y, truncate(ROOT_NAME.toUpperCase(), title.columns - 2), style.title)
+
+    Tree.Root(
+      frame,
+      {
+        id: "files",
+        label: "Files",
+        items: files.items(),
+        expanded,
+        highlighted,
+        autoFocus: true,
+        tabIndex: 1,
+        typeahead: false,
+        spaceSelects: false,
+        style: style.sidebar,
+        onExpandedChange: (next) => {
+          for (const value of next) {
+            if (!expanded.includes(value)) {
+              files.load(value)
+            }
+          }
+          expanded = next
+        },
+        onHighlight: (value) => {
+          highlighted = value
+          // Moving through the tree previews each file, as a single click does in an editor.
+          if (files.node(value)?.dir === false) {
+            open(value)
+          }
+        },
+        onValueChange: (value, details) => {
+          // Enter or a click: a folder opens or closes, a file opens. Nothing stays "selected".
+          details.cancel()
+          const node = files.node(value)
+          if (!node) {
+            return
+          }
+          highlighted = value
+          if (node.dir) {
+            toggleFolder(value)
+            return
+          }
+          open(value)
+          if (details.source === "keyboard") {
+            app.focus("viewer")
+          }
+        },
+      },
+      (tree) => {
+        Tree.Content(tree, body)
+        // Draw the rows over the built-in ones: our own markers, colors and the open file.
+        const rows = tree.api.rows()
+        const focused = app.focused().startsWith("files")
+        visibleFiles = []
+        for (const row of rows) {
+          if (files.node(row.value)?.dir === false) {
+            visibleFiles.push(row.value)
+          }
+        }
+        const offset = tree.state.offset
+        for (let index = 0; index < body.rows && offset + index < rows.length; index++) {
+          const row = rows[offset + index]
+          if (!row) {
+            continue
+          }
+          const node = files.node(row.value)
+          const y = body.y + index
+          const current = row.value === highlighted
+          const bg = current
+            ? focused
+              ? ROW_FOCUSED
+              : ROW_RESTING
+            : row.value === openPath
+              ? ROW_OPEN
+              : SIDEBAR
+          const ground = { bg, fg: current && focused ? BRIGHT : TEXT }
+          paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
+          const indent = 1 + row.depth * 2
+          if (node?.dir) {
+            text(frame, body.x + indent, y, row.expanded ? "▾" : "▸", mergeStyles(ground, { fg: MUTED }))
+          }
+          const name = truncate(row.label, Math.max(0, body.columns - indent - 3))
+          const nameStyle = row.value === openPath ? mergeStyles(ground, { fg: BRIGHT, bold: true }) : ground
+          text(frame, body.x + indent + 2, y, name, nameStyle)
+        }
+      },
+    )
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Viewer
+
+  function drawViewer(frame: Frame, rect: Rect) {
+    paint(frame, rect, style.editor)
+    const [header, rule, body] = split(rect, "rows", [1, 1, -1])
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), style.rule)
+
+    const doc: Doc | null = openPath ? openDoc(ROOT, openPath) : null
+
+    if (doc) {
+      const slash = openPath.lastIndexOf("/")
+      const name = openPath.slice(slash + 1)
+      const x = text(frame, header.x + 2, header.y, truncate(name, header.columns - 4), style.tab)
+      if (slash > 0) {
+        const room = header.x + header.columns - (x + 3)
+        if (room > 3) {
+          text(frame, x + 2, header.y, truncate(openPath.slice(0, slash), room), style.tabPath)
+        }
+      }
+    }
+
+    const lines = doc?.lines ?? []
+    ScrollArea.Root(
+      frame,
+      {
+        id: "viewer",
+        label: doc ? `File ${openPath}` : "File",
+        total: lines.length,
+        offset: offsets.get(openPath) ?? 0,
+        tabIndex: 2,
+        style: style.editor,
+        onOffsetChange: (offset) => {
+          offsets.set(openPath, offset)
+        },
+      },
+      (area) =>
+        ScrollArea.Viewport(area, body, (viewport) => {
+          const { x, y, rows, columns } = viewport.rect
+          viewRows = rows
+          if (!doc) {
+            const hint = "Pick a file on the left, or press Ctrl+P to search."
+            text(frame, x + 2, y + 1, truncate(hint, columns - 2), style.notice)
+            return
+          }
+          if (doc.notice) {
+            text(frame, x + 2, y + 1, truncate(doc.notice, columns - 2), style.notice)
+            return
+          }
+          const gutter = Math.max(3, String(lines.length).length) + 2
+          const room = Math.max(0, columns - gutter - 1)
+          const offset = viewport.api.offset()
+          for (let row = 0; row < rows && offset + row < lines.length; row++) {
+            const number = String(offset + row + 1)
+            text(frame, x + gutter - 1 - number.length, y + row, number, style.gutter)
+            const line = visibleSlice(lines[offset + row] as string, across, room)
+            if (line) {
+              text(frame, x + gutter + 1, y + row, line, style.editor, viewport.rect)
+            }
+          }
+        }),
+    )
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Status bar
+
+  function drawStatus(frame: Frame, rect: Rect) {
+    paint(frame, rect, style.status)
+    const inViewer = app.focused().startsWith("viewer")
+    const hints: [string, string][] = inViewer
+      ? [
+          ["↑↓ PgUp PgDn", "scroll"],
+          ["←→", "pan"],
+          ["[ ]", "prev/next file"],
+          ["Esc", "explorer"],
+          ["Ctrl+P", "open"],
+          ["q", "quit"],
+        ]
+      : [
+          ["↑↓", "move"],
+          ["→←", "expand"],
+          ["Enter", "open"],
+          ["Tab", "viewer"],
+          ["Ctrl+P", "open"],
+          ["q", "quit"],
+        ]
+    let x = rect.x + 1
+    for (const [keys, what] of hints) {
+      const width = widthOf(keys) + 1 + widthOf(what) + 3
+      if (x + width > rect.x + rect.columns - 24) {
+        break
+      }
+      x = text(frame, x, rect.y, keys, style.statusKey)
+      x = text(frame, x + 1, rect.y, what, style.status) + 3
+    }
+    if (openPath) {
+      const doc = openDoc(ROOT, openPath)
+      const offset = offsets.get(openPath) ?? 0
+      const info = doc.notice
+        ? describe(doc)
+        : `Ln ${Math.min(offset + 1, doc.lines.length)}/${doc.lines.length}${across ? ` · Col ${across + 1}` : ""} · ${describe(doc)}`
+      text(frame, rect.x + rect.columns - widthOf(info) - 1, rect.y, info, style.status)
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // App
+
+  function view(frame: Frame) {
+    Shell.Root(frame, { id: "shell", agent: "hidden" }, (shell) =>
+      Shell.Screen(shell, frame.rect, () => drawScreen(frame)),
+    )
+    if (focusNext && !quick.open) {
+      app.focus(focusNext)
+      focusNext = ""
+    }
+  }
+
+  function drawScreen(frame: Frame) {
+    paint(frame, frame.rect, style.editor)
+    const [main, status] = split(frame.rect, "rows", [-1, 1])
+    // A sidebar like an editor's: about a fifth of the screen, never narrower than 24 or wider than 48.
+    const side = Math.max(24, Math.min(48, Math.round(frame.rect.columns * 0.22)))
+    const [explorer, divider, viewer] = split(main, "columns", [Math.min(side, main.columns - 20), 1, -1])
+    drawExplorer(frame, explorer)
+    for (let y = divider.y; y < divider.y + divider.rows; y++) {
+      text(frame, divider.x, y, "│", { bg: SIDEBAR, fg: LINE })
+    }
+    drawViewer(frame, viewer)
+    drawStatus(frame, status)
+    if (quick.open) {
+      drawQuickOpen(frame)
+    }
+  }
+
+  function keys(key: Key): boolean {
+    if (key.name === "char" && key.alone && (key.text === "q" || key.text === "Q")) {
+      quit()
+      return true
+    }
+    if (key.name === "char" && key.text === "]") {
+      step(1)
+      return true
+    }
+    if (key.name === "char" && key.text === "[") {
+      step(-1)
+      return true
+    }
+    const inViewer = app.focused().startsWith("viewer")
+    if (inViewer) {
+      if (key.name === "escape") {
+        if (openPath) {
+          highlighted = openPath
+        }
+        app.focus("files")
+        return true
+      }
+      const doc = openPath ? openDoc(ROOT, openPath) : null
+      const most = doc ? Math.max(0, doc.width - 10) : 0
+      if (key.name === "right") {
+        across = Math.min(most, across + (key.shift ? 20 : 4))
+        return true
+      }
+      if (key.name === "left") {
+        across = Math.max(0, across - (key.shift ? 20 : 4))
+        return true
+      }
+      if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "ctrl+u")) {
+        const total = doc?.lines.length ?? 0
+        const half = Math.max(1, Math.floor(viewRows / 2))
+        const now = offsets.get(openPath) ?? 0
+        const next = key.base === "d" ? now + half : now - half
+        offsets.set(openPath, Math.max(0, Math.min(next, Math.max(0, total - viewRows))))
+        return true
+      }
+    }
+    return false
+  }
+
+  return {
+    view,
+    /** Settles once every file is indexed for quick open. */
+    indexed,
+    attach(host: Host) {
+      app = host
+    },
+  }
+}
