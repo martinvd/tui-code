@@ -389,3 +389,18 @@ test("an empty folder opens and closes like any other, showing nothing inside", 
   app.press("left")
   assert.equal(current(), "..")
 })
+
+test("Right on .. goes back to the row Left came from", async () => {
+  const { app } = await start(100, 24, fixture())
+  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#04395e")?.trim()
+  highlight(app, "a.txt")
+  app.press("left")
+  assert.equal(current(), "..")
+  app.press("right")
+  assert.equal(current(), "a.txt")
+  highlight(app, "▸ sub")
+  app.press("left")
+  app.press("right")
+  assert.equal(current(), "▸ sub", "back on the folder, still closed")
+  assert.match(explorer(app)[0] ?? "", /outer\/inner$/)
+})

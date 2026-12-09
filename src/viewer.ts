@@ -208,6 +208,7 @@ export function createViewer(start: string, quit: () => void) {
   let itemsFrom: readonly TreeItem[] = []
   let itemsShown: readonly TreeItem[] = []
   let scrollToTop = false
+  let leftFrom = ""
 
   function treeItems(): readonly TreeItem[] {
     const items = files.items()
@@ -220,6 +221,7 @@ export function createViewer(start: string, quit: () => void) {
 
   function setRoot(next: string) {
     const old = root
+    leftFrom = ""
     const move = (path: string) => relative(next, join(old, path)).split(sep).join("/")
     const inside = (path: string) => path !== "" && path !== ".." && !path.startsWith("../")
     root = next
@@ -778,7 +780,15 @@ export function createViewer(start: string, quit: () => void) {
       // The tree passes on Left from a top-level row with nothing to fold: `..` is its parent.
       const topLevel = highlighted !== UP && !highlighted.includes("/")
       if (key.name === "left" && !key.ctrl && !key.alt && topLevel && treeItems()[0] === UP_ROW) {
+        leftFrom = highlighted
         highlighted = UP
+        return true
+      }
+      if (key.name === "right" && !key.ctrl && !key.alt && highlighted === UP && files.node(leftFrom)) {
+        highlighted = leftFrom
+        if (files.node(leftFrom)?.dir === false) {
+          open(leftFrom)
+        }
         return true
       }
       if (key.name === "char" && key.alone && key.text === ".") {
