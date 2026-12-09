@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -54,6 +54,36 @@ export function loadSettings(path: string = settingsPath()): { settings: Setting
     return { settings: defaultSettings(), warnings: [`Can't read settings: ${(error as Error).message}`] }
   }
   return parseSettings(source, path)
+}
+
+/** How often `watchSettings` looks at the file. */
+const CHECK_MS = 500
+
+/** When the file at `path` last changed, or "" when there's none. */
+function stamp(path: string): string {
+  try {
+    const stat = statSync(path)
+    return `${stat.mtimeMs}:${stat.size}`
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * Calls `changed` when the file at `path` is created, saved or removed, and returns a function that
+ * stops watching. It checks the file's time and size every half second rather than watching its
+ * folder, which may not exist yet, and which editors that save by renaming confuse.
+ */
+export function watchSettings(path: string, changed: () => void): () => void {
+  let last = stamp(path)
+  const timer = setInterval(() => {
+    const now = stamp(path)
+    if (now !== last) {
+      last = now
+      changed()
+    }
+  }, CHECK_MS) as unknown as number
+  return () => clearInterval(timer)
 }
 
 /** Parses the text of a settings file, which may have comments and trailing commas like VS Code's. */

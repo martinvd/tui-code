@@ -63,5 +63,6 @@ and so is every setting in it. Like VS Code's `settings.json`, it allows comment
 ```
 
 Press `,` to open the settings file in the viewer. The explorer stays where it was. Some terminals,
-such as kitty, Ghostty and WezTerm, also send `Ctrl+,`. The app reads the file when it starts. If a setting is wrong, the status bar says so until you press
-a key, and that setting keeps its default. The app never writes to the file.
+such as kitty, Ghostty and WezTerm, also send `Ctrl+,`. Changes apply as soon as you save the file, with no restart. If a setting is
+wrong, the status bar says so until you press a key, and that setting keeps its default. The app
+never writes to the file.

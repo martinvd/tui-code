@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { after, test } from "node:test"
 import { createTestApp } from "tui"
+import { defaultSettings, useSettings } from "../src/settings.ts"
 import { createViewer, theme } from "../src/viewer.ts"
 
 const viewers: { close: () => void }[] = []
@@ -437,6 +438,41 @@ test(", opens the settings file in the viewer and leaves the explorer where it w
     assert.match(app.screen().join("\n"), /settings\.json/)
   } finally {
     delete process.env.TUI_CODE_SETTINGS
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("saving the settings file applies it at once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-live-"))
+  const repo = join(dir, "repo")
+  mkdirSync(join(repo, "secret"), { recursive: true })
+  writeFileSync(join(repo, "tabbed.txt"), "\tx\n")
+  const file = join(dir, "settings.json")
+  process.env.TUI_CODE_SETTINGS = file
+  const settle = async (app: { settle: () => void }) => {
+    await new Promise((done) => setTimeout(done, 700))
+    app.settle()
+  }
+  try {
+    const { app } = await start(100, 24, repo)
+    app.press("down")
+    app.press("enter")
+    app.settle()
+    assert.match(app.screen().join("\n"), /secret/)
+    assert.match(app.screen().join("\n"), /1 {6}x/, "a tab is 4 columns by default")
+
+    writeFileSync(file, `{ "editor.tabSize": 2, "files.exclude": { "secret": true } }`)
+    await settle(app)
+    assert.doesNotMatch(app.screen().join("\n"), /secret/)
+    assert.match(app.screen().join("\n"), /1 {4}x/, "and 2 once saved")
+
+    writeFileSync(file, `{ "editor.tabSize": 99 }`)
+    await settle(app)
+    assert.match(app.screen().join("\n"), /secret/, "removing a name shows it again")
+    assert.match(app.screen().at(-1) as string, /"editor\.tabSize" should be/)
+  } finally {
+    delete process.env.TUI_CODE_SETTINGS
+    useSettings(defaultSettings())
     rmSync(dir, { recursive: true })
   }
 })

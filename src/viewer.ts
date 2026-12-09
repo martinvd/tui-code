@@ -25,7 +25,7 @@ import {
 import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import { fuzzyFind } from "./fuzzy.ts"
-import { settingsPath } from "./settings.ts"
+import { loadSettings, settings, settingsPath, useSettings, watchSettings } from "./settings.ts"
 import { watchFolders } from "./watch.ts"
 
 // Colors: one page, one raised sidebar, one overlay, greys for text, one accent.
@@ -201,6 +201,21 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   const watcher = watchFolders(foldersChanged)
 
+  const settingsFile = settingsPath()
+  const stopSettings = watchSettings(settingsFile, () => {
+    const loaded = loadSettings(settingsFile)
+    const before = [...settings.exclude].sort().join("\n")
+    useSettings(loaded.settings)
+    warning = loaded.warnings.join(" · ")
+    forgetDocs(root, dirname(settingsFile))
+    if ([...settings.exclude].sort().join("\n") !== before) {
+      // Read the shown folders again, so newly hidden names go and newly shown ones appear.
+      foldersChanged(["", ...expanded])
+      quick.stale = true
+    }
+    app.redraw()
+  })
+
   function open(path: string) {
     if (path === openPath) {
       return
@@ -211,10 +226,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   /** Opens the settings file in the viewer, wherever it is. The explorer stays where it was. */
   function openSettings() {
-    const file = settingsPath()
-    // Its folder isn't watched, so read it fresh each time.
-    forgetDocs(root, dirname(file))
-    open(file)
+    // Read it fresh: a save may be newer than the last check for changes.
+    forgetDocs(root, dirname(settingsFile))
+    open(settingsFile)
     app.focus("viewer")
   }
 
@@ -695,7 +709,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             return
           }
           if (doc.notice) {
-            const missingSettings = openPath === settingsPath() && !existsSync(openPath)
+            const missingSettings = openPath === settingsFile && !existsSync(openPath)
             const notice = missingSettings ? SETTINGS_HINT : [doc.notice]
             notice.forEach((line, row) => {
               if (row + 1 < rows) {
@@ -882,6 +896,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     attach(host: Host) {
       app = host
     },
-    close: () => watcher.close(),
+    close: () => {
+      watcher.close()
+      stopSettings()
+    },
   }
 }
