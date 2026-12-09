@@ -48,7 +48,7 @@ Where a folder can't be watched, such as on some network drives, the app checks 
 
 Settings live in `~/.config/tui-code/settings.json`, or `$XDG_CONFIG_HOME/tui-code/settings.json`
 if you set `XDG_CONFIG_HOME`. Set `TUI_CODE_SETTINGS` to use another file. The file is optional,
-and so is every setting in it. Like VS Code's `settings.json`, it allows comments and trailing commas.
+and so is every setting in it. It allows comments and trailing commas.
 
 ```jsonc
 {

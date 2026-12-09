@@ -93,7 +93,7 @@ export function watchSettings(path: string, changed: () => void): () => void {
   return () => clearInterval(timer)
 }
 
-/** Parses the text of a settings file, which may have comments and trailing commas like VS Code's. */
+/** Parses the text of a settings file, which may have comments and trailing commas. */
 export function parseSettings(source: string, path = "settings.json"): { settings: Settings; warnings: string[] } {
   const result = defaultSettings()
   const warnings: string[] = []

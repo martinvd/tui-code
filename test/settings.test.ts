@@ -17,7 +17,7 @@ import {
   useSettings,
 } from "../src/settings.ts"
 
-test("comments and trailing commas are allowed, like VS Code's settings.json", () => {
+test("comments and trailing commas are allowed", () => {
   const { settings, warnings } = parseSettings(`{
     // two columns per tab
     "editor.tabSize": 2, /* inline */

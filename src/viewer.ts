@@ -400,10 +400,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
   }
 
-  /**
-   * What quick open runs when its query starts with `>`, as in VS Code. Each returns the part to
-   * focus next.
-   */
+  /** What quick open runs when its query starts with `>`. Each returns the part to focus next. */
   const commands = new Map<string, () => string>([["Open Settings", openSettings]])
 
   /** Quick open's query starts with `>` for commands; without it, it searches files. */
