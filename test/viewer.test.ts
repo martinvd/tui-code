@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -280,5 +281,34 @@ test("a closed folder isn't watched, but shows what changed when it opens again"
   await new Promise((done) => setTimeout(done, 200))
   app.press("enter")
   assert.ok(explorer(app).includes("     while-closed.txt"), app.screen().join("\n"))
+  viewer.close()
+})
+
+test("files and folders git ignores are dimmed, and follow .gitignore edits", async () => {
+  const root = fixture()
+  execFileSync("git", ["init", "-q"], { cwd: root })
+  writeFileSync(join(root, ".gitignore"), "sub/\n*.log\n")
+  writeFileSync(join(root, "debug.log"), "noise\n")
+  const { app, viewer } = await start(100, 24, root)
+  /** The text color of the explorer row whose text includes `label`. */
+  const color = (label: string) => {
+    const row = explorer(app).findIndex((line) => line.endsWith(label))
+    assert.ok(row >= 0, explorer(app).join("\n"))
+    return app.cell(explorer(app)[row]?.indexOf(label) ?? 0, row).fg
+  }
+  assert.equal(color("debug.log"), "#6e6e6e")
+  assert.equal(color("sub"), "#6e6e6e")
+  assert.equal(color("a.txt"), "#cccccc")
+  // What's inside an ignored folder is ignored too.
+  highlight(app, "▸ sub")
+  app.press("enter")
+  assert.equal(color("deep.txt"), "#6e6e6e")
+  // The focused highlight stays bright, even on an ignored row.
+  assert.equal(color("sub"), "#ffffff")
+  app.press("up")
+
+  writeFileSync(join(root, ".gitignore"), "*.log\n")
+  await until(app, () => color("sub") === "#cccccc")
+  assert.equal(color("debug.log"), "#6e6e6e")
   viewer.close()
 })

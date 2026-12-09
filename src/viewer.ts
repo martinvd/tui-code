@@ -38,6 +38,8 @@ const ACCENT = "#3794ff"
 const ROW_FOCUSED = "#04395e"
 const ROW_RESTING = "#37373d"
 const ROW_OPEN = "#2a2d2e"
+/** Files and folders git ignores: dimmer than text, still readable on the open-file row. */
+const IGNORED = "#6e6e6e"
 
 /** Each style typed as tui's own, so a native build passes these objects as they are. */
 function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Name, StyleInput> {
@@ -58,6 +60,8 @@ const style = styles({
   statusKey: { bg: SIDEBAR, fg: TEXT },
   accent: { bg: SIDEBAR, fg: ACCENT },
   rule: { bg: EDITOR, fg: LINE },
+  /** Laid over an explorer row's own background, so only the text dims. */
+  ignored: { fg: IGNORED },
 })
 
 export const theme: Theme = {
@@ -557,17 +561,20 @@ export function createViewer(start: string, quit: () => void) {
             : row.value === openPath
               ? ROW_OPEN
               : SIDEBAR
-          const ground: StyleInput = {
-            bg,
-            fg: current && focused ? BRIGHT : row.value === UP ? MUTED : TEXT,
-          }
+          const active = current && focused
+          const base: StyleInput = { bg, fg: active ? BRIGHT : row.value === UP ? MUTED : TEXT }
+          // Ignored rows dim, but the focused highlight keeps bright text so your row always reads.
+          const dim = node?.ignored === true && !active
+          const ground = dim ? mergeStyles(base, style.ignored) : base
           paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
           const indent = 1 + row.depth * 2
           if (node?.dir) {
-            text(frame, body.x + indent, y, row.expanded ? "▾" : "▸", mergeStyles(ground, { fg: MUTED }))
+            const arrow = dim ? ground : mergeStyles(ground, { fg: MUTED })
+            text(frame, body.x + indent, y, row.expanded ? "▾" : "▸", arrow)
           }
           const name = truncate(row.label, Math.max(0, body.columns - indent - 3))
-          const nameStyle = row.value === openPath ? mergeStyles(ground, { fg: BRIGHT, bold: true }) : ground
+          const opened: StyleInput = dim ? { bold: true } : { fg: BRIGHT, bold: true }
+          const nameStyle = row.value === openPath ? mergeStyles(ground, opened) : ground
           text(frame, body.x + indent + 2, y, name, nameStyle)
         }
       },

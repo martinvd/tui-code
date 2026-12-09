@@ -2,6 +2,7 @@ import { type Dirent, readdirSync, statSync } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { TreeItem } from "tui"
+import { ignoredPaths } from "./ignored.ts"
 
 /** What the explorer knows about a path besides its tree row. */
 export interface FileInfo {
@@ -12,6 +13,8 @@ export interface FileInfo {
   loaded: boolean
   /** A read folder no longer watched, so its entries may be out of date. Read again when it opens. */
   stale?: boolean
+  /** Ignored by git, or inside a folder that is. */
+  ignored: boolean
 }
 
 /** Never shown, never walked. */
@@ -71,6 +74,8 @@ export function createFileTree(root: string) {
 
   /** A folder's entries, sorted, as new rows that are not yet in `nodes`. */
   function scan(path: string): FileInfo[] {
+    // Everything in an ignored folder is ignored too, so git needn't be asked.
+    const inIgnored = path !== "" && nodes.get(path)?.ignored === true
     let entries: Dirent[]
     try {
       entries = readdirSync(join(root, path), { withFileTypes: true })
@@ -90,7 +95,16 @@ export function createFileTree(root: string) {
         // An unread folder gets one placeholder child, so the tree draws it as one that opens.
         children: dir ? [{ value: `${value}/\u0000`, label: "…" }] : undefined,
       }
-      list.push({ item, dir, loaded: !dir })
+      list.push({ item, dir, loaded: !dir, ignored: inIgnored })
+    }
+    if (!inIgnored) {
+      const ignored = ignoredPaths(
+        root,
+        list.map((info) => info.item.value),
+      )
+      for (const info of list) {
+        info.ignored = ignored.has(info.item.value)
+      }
     }
     return list.sort(byName)
   }
@@ -140,6 +154,11 @@ export function createFileTree(root: string) {
       }
       const old = nodes.get(value)
       if (old && old.dir === info.dir) {
+        // A `.gitignore` edit can change what's ignored without adding or removing anything.
+        if (old.ignored !== info.ignored) {
+          old.ignored = info.ignored
+          changed = true
+        }
         return old.item
       }
       changed = true
