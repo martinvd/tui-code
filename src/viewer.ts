@@ -201,6 +201,7 @@ export function createViewer(start: string, quit: () => void) {
     open(path)
   }
 
+  // Tree values are strings in tui, and readdir never returns an entry named "..".
   const UP = ".."
   const UP_ROW: TreeItem = { value: UP, label: ".." }
   let itemsFrom: readonly TreeItem[] = []

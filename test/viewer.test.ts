@@ -3,15 +3,23 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { createTestApp } from "tui"
 import { createViewer, theme } from "../src/viewer.ts"
+
+const viewers: { close: () => void }[] = []
+after(() => {
+  for (const viewer of viewers) {
+    viewer.close()
+  }
+})
 
 async function start(columns = 100, rows = 24, root = resolve(import.meta.dirname, "..")) {
   let quit = false
   const viewer = createViewer(root, () => {
     quit = true
   })
+  viewers.push(viewer)
   const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: { motion: false } })
   viewer.attach({
     focus: (id) => app.focus(id),

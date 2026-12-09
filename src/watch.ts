@@ -4,8 +4,9 @@ import { join } from "node:path"
 const SETTLE_MS = 80
 const POLL_MS = 2000
 
-interface Watch {
-  folder: string | null
+function parentOf(folder: string): string {
+  const slash = folder.lastIndexOf("/")
+  return slash === -1 ? "" : folder.slice(0, slash)
 }
 
 /**
@@ -14,9 +15,8 @@ interface Watch {
  */
 export function watchFolders(onChange: (folders: string[]) => void) {
   let root = ""
-  let shown: readonly string[] | null = null
-  const watches = new Map<string, Watch>()
-  const live = new Set<string>()
+  let shown = ""
+  const watchers = new Map<string, () => void>()
   const polled = new Set<string>()
   const pending = new Set<string>()
   let settle = 0
@@ -39,6 +39,10 @@ export function watchFolders(onChange: (folders: string[]) => void) {
     }
   }
 
+  function gone(folder: string) {
+    changed(parentOf(folder))
+  }
+
   function startPolling(folder: string) {
     polled.add(folder)
     if (poll === 0) {
@@ -52,53 +56,38 @@ export function watchFolders(onChange: (folders: string[]) => void) {
   }
 
   function start(folder: string) {
-    live.add(folder)
-    const path = join(root, folder)
-    const known = watches.get(path)
-    if (known) {
-      known.folder = folder
-      return
-    }
-    const entry: Watch = { folder }
     try {
-      const watcher = watch(path, { persistent: false }, () => {
-        if (entry.folder !== null) {
-          changed(entry.folder)
-        }
-      })
+      const watcher = watch(join(root, folder), () => changed(folder))
       watcher.on("error", () => {
-        watches.delete(path)
-        if (entry.folder !== null) {
-          live.delete(entry.folder)
-          changed(entry.folder)
-        }
-        entry.folder = null
+        stop(folder)
+        gone(folder)
       })
+      watchers.set(folder, () => watcher.close())
     } catch (error) {
-      live.delete(folder)
-      if ((error as { code?: string }).code !== "ENOENT") {
+      if ((error as { code?: string }).code === "ENOENT") {
+        gone(folder)
+      } else {
         startPolling(folder)
       }
-      return
     }
-    watches.set(path, entry)
   }
 
   function stop(folder: string) {
-    live.delete(folder)
+    watchers.get(folder)?.()
+    watchers.delete(folder)
     polled.delete(folder)
-    const entry = watches.get(join(root, folder))
-    if (entry) {
-      entry.folder = null
-    }
     if (polled.size === 0 && poll !== 0) {
       clearInterval(poll)
       poll = 0
     }
   }
 
+  function watched(): string[] {
+    return [...watchers.keys(), ...polled]
+  }
+
   function close() {
-    for (const folder of [...live, ...polled]) {
+    for (const folder of watched()) {
       stop(folder)
     }
     pending.clear()
@@ -110,24 +99,25 @@ export function watchFolders(onChange: (folders: string[]) => void) {
 
   return {
     sync(next: string, folders: readonly string[]): string[] {
-      if (next === root && folders === shown) {
+      const key = folders.join("\n")
+      if (next === root && key === shown) {
         return []
       }
       if (next !== root) {
         close()
         root = next
       }
-      shown = folders
+      shown = key
       const want = new Set(["", ...folders])
       const dropped: string[] = []
-      for (const folder of [...live, ...polled]) {
+      for (const folder of watched()) {
         if (!want.has(folder)) {
           stop(folder)
           dropped.push(folder)
         }
       }
       for (const folder of want) {
-        if (!live.has(folder) && !polled.has(folder)) {
+        if (!watchers.has(folder) && !polled.has(folder)) {
           start(folder)
         }
       }
