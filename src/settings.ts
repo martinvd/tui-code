@@ -1,6 +1,6 @@
-import { readFileSync, statSync } from "node:fs"
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 /** What the user can change in `settings.json`. Every key is optional. */
 export interface Settings {
@@ -8,10 +8,16 @@ export interface Settings {
   tabSize: number
   /** Names of files and folders the explorer and quick open never show. */
   exclude: Set<string>
+  /** The explorer's width in columns, or 0 to size it to the screen. Dragging its border sets it. */
+  sideBarWidth: number
 }
 
+/** The narrowest and widest `workbench.sideBar.width` the file may set. */
+export const SIDEBAR_MIN = 12
+export const SIDEBAR_MAX = 200
+
 export function defaultSettings(): Settings {
-  return { tabSize: 4, exclude: new Set([".git", ".DS_Store"]) }
+  return { tabSize: 4, exclude: new Set([".git", ".DS_Store"]), sideBarWidth: 0 }
 }
 
 function tilde(path: string) {
@@ -25,6 +31,7 @@ export const settings: Settings = defaultSettings()
 export function useSettings(next: Settings) {
   settings.tabSize = next.tabSize
   settings.exclude = next.exclude
+  settings.sideBarWidth = next.sideBarWidth
 }
 
 /**
@@ -120,11 +127,124 @@ export function parseSettings(source: string, path = "settings.json"): { setting
           warnings.push(`"files.exclude" › "${name}" should be true or false`)
         }
       }
+    } else if (key === "workbench.sideBar.width") {
+      if (typeof value === "number" && Number.isInteger(value) && value >= SIDEBAR_MIN && value <= SIDEBAR_MAX) {
+        result.sideBarWidth = value
+      } else {
+        warnings.push(`"workbench.sideBar.width" should be a whole number from ${SIDEBAR_MIN} to ${SIDEBAR_MAX}`)
+      }
     } else {
       warnings.push(`Unknown setting "${key}"`)
     }
   }
   return { settings: result, warnings: warnings.map((warning) => `${warning} (in ${tilde(path)})`) }
+}
+
+/**
+ * The text of a settings file with the top-level `key` set to `value`, keeping everything else as
+ * it was, comments included. A key that's there has its value replaced; a new one goes at the end.
+ * Throws when the text isn't a valid settings object, rather than lose what's in it.
+ */
+export function setSetting(source: string, key: string, value: unknown): string {
+  const json = JSON.stringify(value)
+  const quoted = JSON.stringify(key)
+  if (source.trim() === "") {
+    return `{\n  ${quoted}: ${json}\n}\n`
+  }
+  // Comments become spaces, so an index in `plain` is the same index in `source`.
+  const plain = stripJsonc(source)
+  const data: unknown = JSON.parse(plain)
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new Error("Settings should be an object")
+  }
+  // Where the key's value starts and ends, and where the object closes.
+  let depth = 0
+  let close = -1
+  let valueAt = -1
+  let found: [number, number] | null = null
+  for (let at = 0; at < plain.length; at++) {
+    const char = plain[at] as string
+    // The value ends at the first comma or closing brace back at the object's own depth.
+    if (valueAt >= 0 && found === null && depth === 1 && (char === "," || char === "}")) {
+      found = [valueAt, at]
+    }
+    if (char === '"') {
+      let end = at + 1
+      while (end < plain.length && plain[end] !== '"') {
+        end += plain[end] === "\\" ? 2 : 1
+      }
+      if (depth === 1 && valueAt < 0) {
+        let colon = end + 1
+        while (/\s/.test(plain[colon] ?? "")) {
+          colon++
+        }
+        if (plain[colon] === ":" && plain.slice(at, end + 1) === quoted) {
+          valueAt = colon + 1
+        }
+      }
+      at = end
+    } else if (char === "{" || char === "[") {
+      depth++
+    } else if (char === "}" || char === "]") {
+      depth--
+      if (depth === 0) {
+        close = at
+        break
+      }
+    }
+  }
+  if (found) {
+    const [from, to] = found
+    // Measured in `plain`, so a comment next to the old value stays.
+    const text = plain.slice(from, to)
+    const lead = text.length - text.trimStart().length
+    const trail = text.length - text.trimEnd().length
+    return source.slice(0, from + lead) + json + source.slice(to - trail)
+  }
+  // A new key: indented like the first one, after the last thing in the object.
+  const indent = /\n([ \t]+)"/.exec(source)?.[1] ?? "  "
+  let last = close - 1
+  while (last >= 0 && /\s/.test(plain[last] as string)) {
+    last--
+  }
+  // `plain` has a trailing comma blanked out; the new entry goes after it.
+  for (let at = last + 1; at < close; at++) {
+    if (source[at] === "," && plain[at] === " ") {
+      last = at
+      break
+    }
+  }
+  const entry = `${indent}${quoted}: ${json}`
+  const comma = source[last] === "{" || source[last] === "," ? "" : ","
+  // On its own line before the closing brace, after any comment that ends the last line.
+  const newline = source.lastIndexOf("\n", close)
+  if (newline > last) {
+    return source.slice(0, last + 1) + comma + source.slice(last + 1, newline) + "\n" + entry + source.slice(newline)
+  }
+  return source.slice(0, last + 1) + comma + "\n" + entry + "\n" + source.slice(last + 1)
+}
+
+/**
+ * Sets the top-level `key` to `value` in the settings file at `path`, creating the file and its
+ * folder if need be. Returns a warning instead when the file can't be read or isn't valid.
+ */
+export function saveSetting(path: string, key: string, value: unknown): string {
+  let source = ""
+  try {
+    source = readFileSync(path, "utf8")
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ENOENT") {
+      return `Can't save ${key}: ${(error as Error).message}`
+    }
+  }
+  try {
+    const next = setSetting(source, key, value)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, next)
+    return ""
+  } catch (error) {
+    return `Can't save ${key}: ${(error as Error).message} (in ${tilde(path)})`
+  }
 }
 
 /**

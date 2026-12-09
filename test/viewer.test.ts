@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { after, test } from "node:test"
@@ -25,7 +25,7 @@ async function start(columns = 100, rows = 24, root = resolve(import.meta.dirnam
     warnings,
   )
   viewers.push(viewer)
-  const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: { motion: false } })
+  const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: true })
   viewer.attach({
     focus: (id) => app.focus(id),
     focused: () => app.focused(),
@@ -496,5 +496,69 @@ test("saving the settings file applies it at once", async () => {
     delete process.env.TUI_CODE_SETTINGS
     useSettings(defaultSettings())
     rmSync(dir, { recursive: true })
+  }
+})
+
+/** What the terminal sends for the left button at a cell: pressed, dragged there, or let go. */
+function mouse(action: "press" | "drag" | "release", x: number, y: number) {
+  const code = action === "drag" ? 32 : 0
+  return `\x1b[<${code};${x + 1};${y + 1}${action === "release" ? "m" : "M"}`
+}
+
+/** The column of the border between the explorer and the file, on the given row. */
+function border(app: { screen: () => string[] }, y = 5) {
+  return Array.from(app.screen()[y] ?? "").indexOf("│")
+}
+
+test("dragging the border resizes the explorer and saves its width to the settings", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-resize-"))
+  const file = join(dir, "settings.json")
+  writeFileSync(file, `{\n  // mine\n  "editor.tabSize": 4,\n}\n`)
+  process.env.TUI_CODE_SETTINGS = file
+  try {
+    const { app } = await start()
+    assert.equal(border(app), 24, "about a fifth of the screen to begin with")
+    app.input(mouse("press", 24, 5))
+    // Across the file and back over the explorer: neither takes the drag.
+    app.input(mouse("drag", 60, 8))
+    app.input(mouse("drag", 35, 3))
+    assert.equal(border(app), 35)
+    assert.equal(readFileSync(file, "utf8"), `{\n  // mine\n  "editor.tabSize": 4,\n}\n`, "saved only when let go")
+    app.input(mouse("release", 35, 3))
+    assert.equal(border(app), 35)
+    assert.equal(
+      readFileSync(file, "utf8"),
+      `{\n  // mine\n  "editor.tabSize": 4,\n  "workbench.sideBar.width": 35\n}\n`,
+    )
+
+    // It never squeezes the file below 20 columns, or the explorer below 12.
+    app.input(mouse("press", 35, 5))
+    app.input(mouse("drag", 99, 5))
+    assert.equal(border(app), 80)
+    app.input(mouse("drag", 0, 5))
+    assert.equal(border(app), 12)
+    app.input(mouse("release", 0, 5))
+    assert.match(readFileSync(file, "utf8"), /"workbench\.sideBar\.width": 12\n/)
+
+    // A click on the border alone changes nothing.
+    app.input(mouse("press", 12, 5) + mouse("release", 12, 5))
+    assert.equal(border(app), 12)
+  } finally {
+    delete process.env.TUI_CODE_SETTINGS
+    useSettings(defaultSettings())
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("the width from the settings is used, but leaves the file room", async () => {
+  try {
+    useSettings({ ...defaultSettings(), sideBarWidth: 40 })
+    const { app } = await start(100)
+    assert.equal(border(app), 40)
+    app.resize(50, 24)
+    app.settle()
+    assert.equal(border(app), 30)
+  } finally {
+    useSettings(defaultSettings())
   }
 })

@@ -25,7 +25,16 @@ import {
 import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import { fuzzyFind } from "./fuzzy.ts"
-import { loadSettings, settings, settingsPath, useSettings, watchSettings } from "./settings.ts"
+import {
+  loadSettings,
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
+  saveSetting,
+  settings,
+  settingsPath,
+  useSettings,
+  watchSettings,
+} from "./settings.ts"
 import { watchFolders } from "./watch.ts"
 
 // Colors: one page, one raised sidebar, one overlay, greys for text, one accent.
@@ -812,6 +821,82 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Resizing the explorer: drag the border between it and the file.
+
+  /** A drag of the border under way: the width it has made so far, and whether it moved at all. */
+  const drag = { on: false, width: 0, moved: false }
+
+  /**
+   * The explorer's width: the one being dragged, else the one in the settings, else about a fifth
+   * of the screen, from 24 to 48. Always leaves the file at least 20 columns.
+   */
+  function sideBarWidth(columns: number) {
+    const auto = Math.max(24, Math.min(48, Math.round(columns * 0.22)))
+    const wanted = drag.on ? drag.width : settings.sideBarWidth || auto
+    return Math.min(wanted, columns - 20)
+  }
+
+  /** Ends a drag, and saves the width it made to the settings file. */
+  function endDrag() {
+    drag.on = false
+    if (!drag.moved || drag.width === settings.sideBarWidth) {
+      return
+    }
+    settings.sideBarWidth = drag.width
+    warning = saveSetting(settingsFile, "workbench.sideBar.width", drag.width)
+  }
+
+  const Resize = definePrimitive({
+    name: "resize",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      // The border itself: a press on it starts a drag.
+      Handle: part("handle", {
+        mouse: (key, handle) => {
+          if (key.mouse?.action !== "press" || key.mouse.button !== "left") {
+            return false
+          }
+          drag.on = true
+          drag.moved = false
+          drag.width = handle.rect.x
+          return true
+        },
+      }),
+      // While dragging, the whole screen, drawn over everything else: the pointer can cross the
+      // explorer and the file without them taking the drag.
+      Grab: part("grab", {
+        mouse: (key, grab) => {
+          const mouse = key.mouse
+          if (!mouse || mouse.action.startsWith("scroll-")) {
+            return true
+          }
+          if (mouse.action === "drag") {
+            const most = Math.min(SIDEBAR_MAX, grab.rect.columns - 20)
+            const width = Math.max(SIDEBAR_MIN, Math.min(most, mouse.x - grab.rect.x))
+            drag.moved = drag.moved || width !== drag.width
+            drag.width = width
+            return true
+          }
+          // A release, or anything else: a terminal may miss the release outside its window.
+          endDrag()
+          return true
+        },
+      }),
+    }),
+  })
+
+  function drawResize(frame: Frame, main: Rect, divider: Rect) {
+    Resize.Root(frame, { id: "resize", agent: "hidden" }, (resize) => {
+      Resize.Handle(resize, divider, () => {})
+      if (drag.on) {
+        Resize.Grab(resize, main, () => {})
+      }
+    })
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // App
 
   function view(frame: Frame) {
@@ -830,15 +915,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   function drawScreen(frame: Frame) {
     paint(frame, frame.rect, style.editor)
     const [main, status] = split(frame.rect, "rows", [-1, 1])
-    // A sidebar like an editor's: about a fifth of the screen, never narrower than 24 or wider than 48.
-    const side = Math.max(24, Math.min(48, Math.round(frame.rect.columns * 0.22)))
-    const [explorer, divider, viewer] = split(main, "columns", [Math.min(side, main.columns - 20), 1, -1])
+    const [explorer, divider, viewer] = split(main, "columns", [sideBarWidth(main.columns), 1, -1])
     drawExplorer(frame, explorer)
     for (let y = divider.y; y < divider.y + divider.rows; y++) {
-      text(frame, divider.x, y, "│", { bg: SIDEBAR, fg: LINE })
+      text(frame, divider.x, y, "│", { bg: SIDEBAR, fg: drag.on ? ACCENT : LINE })
     }
     drawViewer(frame, viewer)
     drawStatus(frame, status)
+    drawResize(frame, main, divider)
     if (quick.open) {
       drawQuickOpen(frame)
     }

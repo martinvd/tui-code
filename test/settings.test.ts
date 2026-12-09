@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -9,6 +9,8 @@ import {
   loadSettings,
   parseSettings,
   settings,
+  saveSetting,
+  setSetting,
   settingsPath,
   stripJsonc,
   useSettings,
@@ -78,4 +80,55 @@ test("the tab size setting changes how tabs are drawn", () => {
     useSettings(defaultSettings())
   }
   assert.equal(visibleSlice("\tx", 0, 10), "    x")
+})
+
+test("the sidebar width is a whole number of columns from 12 to 200", () => {
+  assert.equal(parseSettings(`{ "workbench.sideBar.width": 30 }`).settings.sideBarWidth, 30)
+  assert.equal(parseSettings(`{}`).settings.sideBarWidth, 0, "0 sizes it to the screen")
+  const { settings, warnings } = parseSettings(`{ "workbench.sideBar.width": 5 }`)
+  assert.equal(settings.sideBarWidth, 0)
+  assert.match(warnings[0] ?? "", /"workbench\.sideBar\.width" should be a whole number from 12 to 200/)
+})
+
+test("setting one value keeps the rest of the file, comments and all", () => {
+  const key = "workbench.sideBar.width"
+  assert.equal(setSetting("", key, 30), `{\n  "workbench.sideBar.width": 30\n}\n`)
+  assert.equal(setSetting("{}", key, 30), `{\n  "workbench.sideBar.width": 30\n}`)
+  // Replaced in place, with the comment beside it.
+  assert.equal(
+    setSetting(`{\n  "workbench.sideBar.width": 20, // mine\n  "editor.tabSize": 2\n}\n`, key, 30),
+    `{\n  "workbench.sideBar.width": 30, // mine\n  "editor.tabSize": 2\n}\n`,
+  )
+  // A key of the same name inside another object isn't it.
+  assert.equal(
+    setSetting(`{\n  "files.exclude": { "workbench.sideBar.width": true }\n}\n`, key, 30),
+    `{\n  "files.exclude": { "workbench.sideBar.width": true },\n  "workbench.sideBar.width": 30\n}\n`,
+  )
+  // Added after a trailing comma without doubling it, and after a comment that ends the last line.
+  assert.equal(
+    setSetting(`{\n    // tabs\n    "editor.tabSize": 2,\n}\n`, key, 30),
+    `{\n    // tabs\n    "editor.tabSize": 2,\n    "workbench.sideBar.width": 30\n}\n`,
+  )
+  assert.equal(
+    setSetting(`{\n  "editor.tabSize": 2 // two\n}\n`, key, 30),
+    `{\n  "editor.tabSize": 2, // two\n  "workbench.sideBar.width": 30\n}\n`,
+  )
+  assert.throws(() => setSetting("{ oops", key, 30))
+  assert.throws(() => setSetting("[]", key, 30))
+})
+
+test("saving a setting creates the file, and leaves a broken one alone", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-save-"))
+  try {
+    const file = join(dir, "new", "settings.json")
+    assert.equal(saveSetting(file, "workbench.sideBar.width", 30), "")
+    assert.equal(loadSettings(file).settings.sideBarWidth, 30)
+
+    const broken = join(dir, "broken.json")
+    writeFileSync(broken, "{ oops")
+    assert.match(saveSetting(broken, "workbench.sideBar.width", 30), /Can't save workbench\.sideBar\.width/)
+    assert.equal(readFileSync(broken, "utf8"), "{ oops")
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
 })
