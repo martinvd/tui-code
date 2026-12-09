@@ -275,6 +275,26 @@ export function createViewer(start: string, quit: () => void) {
     }
   }
 
+  /**
+   * Right and Left open and close an empty folder. The tree leaves a folder with nothing in it
+   * closed, and on Left moves to its parent.
+   */
+  function foldEmpty(key: Key): boolean {
+    if ((key.name !== "left" && key.name !== "right") || key.ctrl || key.alt) {
+      return false
+    }
+    const node = files.node(highlighted)
+    if (!node?.dir || !node.loaded || (node.item.children?.length ?? 0) > 0) {
+      return false
+    }
+    const open = expanded.includes(highlighted)
+    if (open !== (key.name === "left")) {
+      return false
+    }
+    toggleFolder(highlighted)
+    return true
+  }
+
   /** The files visible in the tree, in order: what `[` and `]` step through. */
   let visibleFiles: string[] = []
   /** Every row visible in the tree but `..`, in order: what typing a name searches. */
@@ -459,6 +479,9 @@ export function createViewer(start: string, quit: () => void) {
       Screen: part("screen", {
         trap: true,
         keysFirst: (key) => {
+          if (app.focused().startsWith("files") && foldEmpty(key)) {
+            return true
+          }
           if (!matchesShortcut(key, "ctrl+p")) {
             return false
           }
@@ -580,7 +603,7 @@ export function createViewer(start: string, quit: () => void) {
           const indent = 1 + row.depth * 2
           if (node?.dir) {
             const arrow = dim ? ground : mergeStyles(ground, { fg: MUTED })
-            text(frame, body.x + indent, y, row.expanded ? "▾" : "▸", arrow)
+            text(frame, body.x + indent, y, expanded.includes(row.value) ? "▾" : "▸", arrow)
           }
           const name = truncate(row.label, Math.max(0, body.columns - indent - 3))
           const opened: StyleInput = dim ? { bold: true } : { fg: BRIGHT, bold: true }
