@@ -1,4 +1,5 @@
-import { basename } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, join, relative, sep } from "node:path"
 import {
   defaultTheme,
   definePrimitive,
@@ -15,6 +16,7 @@ import {
   text,
   type Theme,
   Tree,
+  type TreeItem,
   truncate,
   widthOf,
 } from "tui"
@@ -47,7 +49,8 @@ const style = styles({
   overlay: { bg: OVERLAY, fg: TEXT },
   gutter: { bg: EDITOR, fg: FAINT },
   notice: { bg: EDITOR, fg: MUTED, italic: true },
-  title: { bg: SIDEBAR, fg: MUTED, bold: true },
+  title: { bg: SIDEBAR, fg: TEXT, bold: true },
+  titlePath: { bg: SIDEBAR, fg: FAINT },
   tab: { bg: EDITOR, fg: BRIGHT },
   tabPath: { bg: EDITOR, fg: MUTED },
   status: { bg: SIDEBAR, fg: MUTED },
@@ -67,6 +70,25 @@ export const theme: Theme = {
   surface: { bg: OVERLAY },
 }
 
+const HOME = homedir()
+
+/** A path with the home folder as `~`. */
+function shortPath(path: string) {
+  return path === HOME || path.startsWith(HOME + sep) ? `~${path.slice(HOME.length)}` : path
+}
+
+/** Cuts text from the left to fit `columns`, marking the cut with `…`. */
+function truncateStart(value: string, columns: number) {
+  if (widthOf(value) <= columns) {
+    return value
+  }
+  const chars = Array.from(value)
+  while (chars.length > 0 && widthOf(`…${chars.join("")}`) > columns) {
+    chars.shift()
+  }
+  return `…${chars.join("")}`
+}
+
 // ---------------------------------------------------------------------------------------------
 // State
 /** What the viewer needs from the running app: `runApp`'s app or a test app. */
@@ -80,12 +102,12 @@ export interface Host {
  * A repo viewer for the folder at `root`: an explorer on the left, the open file on the right.
  * Pass `view` and `keys` to `runApp`, then `attach` the app it returns.
  */
-export function createViewer(ROOT: string, quit: () => void) {
-  const ROOT_NAME = basename(ROOT) || ROOT
+export function createViewer(start: string, quit: () => void) {
+  /** The folder the explorer shows. `..` and Backspace move it up, `.` moves it into a folder. */
+  let root = start
   let app: Host = { focus: () => false, focused: () => "", redraw: () => {} }
 
-
-  const files = createFileTree(ROOT)
+  let files = createFileTree(root)
   let expanded: readonly string[] = []
   let highlighted = files.items()[0]?.value ?? ""
   /** The file shown on the right, or "" before one is opened. */
@@ -104,15 +126,27 @@ export function createViewer(ROOT: string, quit: () => void) {
     all: null as string[] | null,
   }
 
-  // Index every file in the background from the start, so Ctrl+P opens at once.
-  const indexed = listAllFiles(ROOT).then((all) => {
-    quick.all = all
-    if (quick.open) {
-      quick.results = fuzzyFind(all, quick.query, 200)
-      app.redraw()
-    }
-    return all
-  })
+  /**
+   * Indexes every file under the root in the background, so Ctrl+P opens at once. An index still
+   * running when the root changes is dropped.
+   */
+  function index(): Promise<string[]> {
+    const from = root
+    quick.all = null
+    return listAllFiles(from).then((all) => {
+      if (root !== from) {
+        return all
+      }
+      quick.all = all
+      if (quick.open) {
+        quick.results = fuzzyFind(all, quick.query, 200)
+        app.redraw()
+      }
+      return all
+    })
+  }
+
+  let indexed = index()
 
   function open(path: string) {
     if (path === openPath) {
@@ -131,6 +165,82 @@ export function createViewer(ROOT: string, quit: () => void) {
     }
     highlighted = path
     open(path)
+  }
+
+  /** The row above the root's entries that moves the explorer up. No real entry is named `..`. */
+  const UP = ".."
+  const UP_ROW: TreeItem = { value: UP, label: ".." }
+  let itemsFrom: readonly TreeItem[] = []
+  let itemsShown: readonly TreeItem[] = []
+  /** Set when the root changes: the tree then scrolls back to the top, then to the highlight. */
+  let scrollToTop = false
+
+  /** The tree's rows: the root's entries, under a `..` row unless the root is the filesystem's. */
+  function treeItems(): readonly TreeItem[] {
+    const items = files.items()
+    if (items !== itemsFrom) {
+      itemsFrom = items
+      itemsShown = dirname(root) === root ? items : [UP_ROW, ...items]
+    }
+    return itemsShown
+  }
+
+  /**
+   * Shows `next` in the explorer, keeping your place: open folders, the highlight and the open file
+   * carry over. Paths outside `next` leave the tree, but the open file stays open.
+   */
+  function setRoot(next: string) {
+    const old = root
+    /** A path under the old root as a path under the new one, with `/`. */
+    const move = (path: string) => relative(next, join(old, path)).split(sep).join("/")
+    const inside = (path: string) => path !== "" && path !== ".." && !path.startsWith("../")
+    root = next
+    files = createFileTree(root)
+    expanded = expanded.map(move).filter(inside)
+    for (const folder of expanded) {
+      files.ancestors(folder)
+      files.load(folder)
+    }
+    const mark = highlighted === UP ? "" : move(highlighted)
+    highlighted = inside(mark) ? mark : (files.items()[0]?.value ?? "")
+    if (openPath) {
+      openPath = move(openPath)
+    }
+    const scrolled = [...offsets]
+    offsets.clear()
+    for (const [path, offset] of scrolled) {
+      offsets.set(move(path), offset)
+    }
+    scrollToTop = true
+    indexed = index()
+  }
+
+  /**
+   * Moves the explorer to the parent folder, with the folder you came from open and highlighted,
+   * so `.` goes straight back.
+   */
+  function goUp() {
+    const parent = dirname(root)
+    if (parent === root) {
+      return
+    }
+    const from = basename(root)
+    setRoot(parent)
+    files.load(from)
+    expanded = [from, ...expanded.filter((folder) => folder !== from)]
+    highlighted = from
+  }
+
+  /** Makes the highlighted folder, or the highlighted file's folder, the root. */
+  function goInto() {
+    const node = files.node(highlighted)
+    if (!node) {
+      return
+    }
+    const folder = node.dir ? highlighted : highlighted.slice(0, Math.max(0, highlighted.lastIndexOf("/")))
+    if (folder) {
+      setRoot(join(root, folder))
+    }
   }
 
   function toggleFolder(path: string) {
@@ -310,14 +420,19 @@ export function createViewer(ROOT: string, quit: () => void) {
   function drawExplorer(frame: Frame, rect: Rect) {
     paint(frame, rect, style.sidebar)
     const [title, body] = split(rect, "rows", [1, -1])
-    text(frame, title.x + 1, title.y, truncate(ROOT_NAME.toUpperCase(), title.columns - 2), style.title)
+    // The root's path, cut from the left when it doesn't fit: its folder faint, its name bright.
+    const path = truncateStart(shortPath(root), title.columns - 2)
+    const name = basename(root)
+    const folder = name && path.endsWith(name) ? path.slice(0, path.length - name.length) : ""
+    const x = text(frame, title.x + 1, title.y, folder, style.titlePath)
+    text(frame, x, title.y, path.slice(folder.length), style.title)
 
     Tree.Root(
       frame,
       {
         id: "files",
         label: "Files",
-        items: files.items(),
+        items: treeItems(),
         expanded,
         highlighted,
         autoFocus: true,
@@ -343,6 +458,10 @@ export function createViewer(ROOT: string, quit: () => void) {
         onValueChange: (value, details) => {
           // Enter or a click: a folder opens or closes, a file opens. Nothing stays "selected".
           details.cancel()
+          if (value === UP) {
+            goUp()
+            return
+          }
           const node = files.node(value)
           if (!node) {
             return
@@ -359,6 +478,11 @@ export function createViewer(ROOT: string, quit: () => void) {
         },
       },
       (tree) => {
+        if (scrollToTop) {
+          scrollToTop = false
+          tree.state.offset = 0
+          tree.state.reveal = true
+        }
         Tree.Content(tree, body)
         // Draw the rows over the built-in ones: our own markers, colors and the open file.
         const rows = tree.api.rows()
@@ -385,7 +509,10 @@ export function createViewer(ROOT: string, quit: () => void) {
             : row.value === openPath
               ? ROW_OPEN
               : SIDEBAR
-          const ground: StyleInput = { bg, fg: current && focused ? BRIGHT : TEXT }
+          const ground: StyleInput = {
+            bg,
+            fg: current && focused ? BRIGHT : row.value === UP ? MUTED : TEXT,
+          }
           paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
           const indent = 1 + row.depth * 2
           if (node?.dir) {
@@ -407,7 +534,7 @@ export function createViewer(ROOT: string, quit: () => void) {
     const [header, rule, body] = split(rect, "rows", [1, 1, -1])
     text(frame, rule.x, rule.y, "─".repeat(rule.columns), style.rule)
 
-    const doc: Doc | null = openPath ? openDoc(ROOT, openPath) : null
+    const doc: Doc | null = openPath ? openDoc(root, openPath) : null
 
     if (doc) {
       const slash = openPath.lastIndexOf("/")
@@ -482,6 +609,7 @@ export function createViewer(ROOT: string, quit: () => void) {
           ["↑↓", "move"],
           ["→←", "expand"],
           ["Enter", "open"],
+          ["⌫ .", "folder up/into"],
           ["Tab", "viewer"],
           ["Ctrl+P", "open"],
           ["q", "quit"],
@@ -496,7 +624,7 @@ export function createViewer(ROOT: string, quit: () => void) {
       x = text(frame, x + 1, rect.y, what, style.status) + 3
     }
     if (openPath) {
-      const doc = openDoc(ROOT, openPath)
+      const doc = openDoc(root, openPath)
       const offset = offsets.get(openPath) ?? 0
       const info = doc.notice
         ? describe(doc)
@@ -548,6 +676,16 @@ export function createViewer(ROOT: string, quit: () => void) {
       step(-1)
       return true
     }
+    if (app.focused().startsWith("files")) {
+      if (key.name === "backspace") {
+        goUp()
+        return true
+      }
+      if (key.name === "char" && key.alone && key.text === ".") {
+        goInto()
+        return true
+      }
+    }
     const inViewer = app.focused().startsWith("viewer")
     if (inViewer) {
       if (key.name === "escape") {
@@ -557,7 +695,7 @@ export function createViewer(ROOT: string, quit: () => void) {
         app.focus("files")
         return true
       }
-      const doc = openPath ? openDoc(ROOT, openPath) : null
+      const doc = openPath ? openDoc(root, openPath) : null
       const most = doc ? Math.max(0, doc.width - 10) : 0
       if (key.name === "right") {
         across = Math.min(most, across + (key.shift ? 20 : 4))
@@ -581,8 +719,8 @@ export function createViewer(ROOT: string, quit: () => void) {
 
   return {
     view,
-    /** Settles once every file is indexed for quick open. */
-    indexed,
+    /** Settles once every file under the current root is indexed for quick open. */
+    indexed: () => indexed,
     attach(host: Host) {
       app = host
     },

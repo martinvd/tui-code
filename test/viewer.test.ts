@@ -1,25 +1,27 @@
 import assert from "node:assert/strict"
-import { resolve } from "node:path"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { createTestApp } from "tui"
 import { createViewer, theme } from "../src/viewer.ts"
 
-async function start(columns = 100, rows = 24) {
+async function start(columns = 100, rows = 24, root = resolve(import.meta.dirname, "..")) {
   let quit = false
-  const viewer = createViewer(resolve(import.meta.dirname, ".."), () => {
+  const viewer = createViewer(root, () => {
     quit = true
   })
   const app = createTestApp({ columns, rows, view: viewer.view, theme, mouse: { motion: false } })
   viewer.attach(app)
-  await viewer.indexed
+  await viewer.indexed()
   app.settle()
-  return { app, quitted: () => quit }
+  return { app, viewer, quitted: () => quit }
 }
 
 test("the explorer lists the folder, folders first", async () => {
   const { app } = await start()
   const screen = app.screen().join("\n")
-  assert.match(screen, /TUI-CODE/)
+  assert.match(screen, /tui-code/)
   assert.ok(app.find("▸ src"))
   assert.ok(app.find("app.ts"))
   assert.ok((app.find("▸ src")?.y ?? 99) < (app.find("app.ts")?.y ?? 0))
@@ -127,4 +129,76 @@ test("] steps to the next file and q quits", async () => {
   assert.doesNotMatch(app.screen()[0] ?? "", /README/)
   app.press("q")
   assert.ok(quitted())
+})
+
+/** outer/{sibling.txt, inner/{a.txt, sub/deep.txt}}, started in `inner`. */
+function fixture() {
+  const outer = join(mkdtempSync(join(tmpdir(), "tui-code-")), "outer")
+  mkdirSync(join(outer, "inner", "sub"), { recursive: true })
+  writeFileSync(join(outer, "sibling.txt"), "next door\n")
+  writeFileSync(join(outer, "inner", "a.txt"), "alpha\n")
+  writeFileSync(join(outer, "inner", "sub", "deep.txt"), "deep down\n")
+  return join(outer, "inner")
+}
+
+/** The explorer's rows, as text. */
+function explorer(app: Awaited<ReturnType<typeof start>>["app"]) {
+  return app.screen().map((line) => line.slice(0, 24).trimEnd())
+}
+
+test("Backspace goes up a folder and keeps your place", async () => {
+  const { app, viewer } = await start(100, 24, fixture())
+  assert.match(explorer(app)[0] ?? "", /outer\/inner$/)
+  assert.equal(explorer(app)[1], "   ..")
+  highlight(app, "a.txt")
+  app.press("backspace")
+  await viewer.indexed()
+  app.settle()
+  const rows = explorer(app)
+  assert.match(rows[0] ?? "", /\/outer$/)
+  assert.ok(rows.includes(" ▾ inner"), rows.join("\n"))
+  assert.ok(rows.includes("     a.txt"), rows.join("\n"))
+  assert.ok(rows.includes("   sibling.txt"), rows.join("\n"))
+  // The open file stayed open, and the folder you came from is highlighted.
+  assert.match(app.screen()[0] ?? "", /a\.txt\s+inner/)
+  assert.equal(app.cell(3, rows.indexOf(" ▾ inner")).bg, "#04395e")
+  // So . goes straight back.
+  app.press(".")
+  assert.match(explorer(app)[0] ?? "", /outer\/inner$/)
+  app.press("backspace")
+  await viewer.indexed()
+  app.settle()
+  // Quick open now searches the parent.
+  app.press("ctrl+p")
+  app.type("sibling")
+  assert.ok(app.find("sibling.txt"), app.screen().join("\n"))
+})
+
+test("Enter on .. goes up, and . on a folder makes it the root again", async () => {
+  const { app } = await start(100, 24, fixture())
+  highlight(app, "..")
+  app.press("enter")
+  assert.match(explorer(app)[0] ?? "", /\/outer$/)
+  // The folder you came from is highlighted, so . takes you straight back.
+  app.press(".")
+  const rows = explorer(app)
+  assert.match(rows[0] ?? "", /outer\/inner$/)
+  assert.ok(!rows.some((row) => row.includes("sibling.txt")), rows.join("\n"))
+  assert.ok(rows.includes(" ▸ sub"), rows.join("\n"))
+})
+
+test(". on a folder narrows the root, and the open file stays open", async () => {
+  const { app, viewer } = await start(100, 24, fixture())
+  highlight(app, "a.txt")
+  highlight(app, "▸ sub")
+  app.press(".")
+  await viewer.indexed()
+  app.settle()
+  const rows = explorer(app)
+  assert.match(rows[0] ?? "", /inner\/sub$/)
+  assert.deepEqual(rows.slice(1, 3), ["   ..", "   deep.txt"])
+  assert.match(app.screen().join("\n"), /alpha/)
+  app.press("ctrl+p")
+  app.type("a.txt")
+  assert.ok(app.find("No matching files"), app.screen().join("\n"))
 })

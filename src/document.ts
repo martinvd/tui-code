@@ -71,16 +71,20 @@ function read(root: string, path: string): Doc {
   return doc
 }
 
-/** Reads a file once and keeps the most recent ones, so moving between files is instant. */
+/**
+ * Reads a file once and keeps the most recent ones, so moving between files is instant. Kept by
+ * full path: the same relative path names another file once the root changes.
+ */
 export function openDoc(root: string, path: string): Doc {
-  const hit = cache.get(path)
+  const key = join(root, path)
+  const hit = cache.get(key)
   if (hit) {
-    cache.delete(path)
-    cache.set(path, hit)
+    cache.delete(key)
+    cache.set(key, hit)
     return hit
   }
   const doc = read(root, path)
-  cache.set(path, doc)
+  cache.set(key, doc)
   if (cache.size > CACHE_SIZE) {
     const oldest = cache.keys().next().value
     if (oldest !== undefined) {

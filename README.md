@@ -19,12 +19,17 @@ $ npm test
 | Explorer | `↑` `↓`                   | Move; each file previews as you pass it      |
 | Explorer | `→` `←`                   | Expand / collapse a folder                   |
 | Explorer | `Enter`                   | Open a folder, or open a file and focus it   |
+| Explorer | `Backspace`, or `Enter` on `..` | Go up: show the parent folder          |
+| Explorer | `.`                       | Make the highlighted folder (or a file's folder) the root |
 | File     | `↑` `↓` `PgUp` `PgDn` `Space` `Home` `End` | Scroll                      |
 | File     | `Ctrl+D` `Ctrl+U`         | Half a page down / up                        |
 | File     | `←` `→` (`Shift` for more) | Pan sideways                                |
 | File     | `Esc`                     | Back to the explorer                         |
 
-The mouse works too: click a file or folder, and scroll with the wheel. Hold Shift (Option in
+Going up keeps your place: the folder you came from stays open and highlighted, so `.` takes you
+straight back, and the open file stays open. Quick open searches the folder shown.
+
+The mouse works too: click a file or folder (or `..`), and scroll with the wheel. Hold Shift (Option in
 iTerm2 and Terminal.app) to select text.
 
 Folders are read when you open them, the most recent 32 files stay in memory, and only the
