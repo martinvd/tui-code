@@ -12,6 +12,9 @@
       },
     },
   },
+  "trustedDependencies": [
+    "scriptc",
+  ],
   "packages": {
     "@scriptc/cli-darwin-arm64": ["@scriptc/cli-darwin-arm64@0.5.2", "", { "dependencies": { "@scriptc/llvm-darwin-arm64": "0.5.2", "@scriptc/runtime-darwin-arm64": "0.5.2" }, "os": "darwin", "cpu": "arm64" }, "sha512-8ASpEnXmwiUiY3HVaqbS6ovwxCUcUzFab1bs1GNUD74na9kwMt59rK5tD4w5LFsRtBiODbSixgh1TdmxCxsrrQ=="],
 

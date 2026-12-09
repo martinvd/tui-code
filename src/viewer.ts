@@ -36,7 +36,12 @@ const ROW_FOCUSED = "#04395e"
 const ROW_RESTING = "#37373d"
 const ROW_OPEN = "#2a2d2e"
 
-const style = {
+/** Each style typed as tui's own, so a native build passes these objects as they are. */
+function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Name, StyleInput> {
+  return table
+}
+
+const style = styles({
   editor: { bg: EDITOR, fg: TEXT },
   sidebar: { bg: SIDEBAR, fg: TEXT },
   overlay: { bg: OVERLAY, fg: TEXT },
@@ -49,7 +54,7 @@ const style = {
   statusKey: { bg: SIDEBAR, fg: TEXT },
   accent: { bg: SIDEBAR, fg: ACCENT },
   rule: { bg: EDITOR, fg: LINE },
-} satisfies Record<string, StyleInput>
+})
 
 export const theme: Theme = {
   ...defaultTheme,
@@ -258,7 +263,7 @@ export function createViewer(ROOT: string, quit: () => void) {
         for (let row = 0; row < list.rows && top + row < quick.results.length; row++) {
           const path = quick.results[top + row] as string
           const on = top + row === quick.index
-          const ground = on ? { bg: ROW_FOCUSED, fg: BRIGHT } : style.overlay
+          const ground: StyleInput = on ? { bg: ROW_FOCUSED, fg: BRIGHT } : style.overlay
           const y = list.y + row
           paint(frame, { x: list.x, y, columns: list.columns, rows: 1 }, ground)
           const slash = path.lastIndexOf("/")
@@ -380,7 +385,7 @@ export function createViewer(ROOT: string, quit: () => void) {
             : row.value === openPath
               ? ROW_OPEN
               : SIDEBAR
-          const ground = { bg, fg: current && focused ? BRIGHT : TEXT }
+          const ground: StyleInput = { bg, fg: current && focused ? BRIGHT : TEXT }
           paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
           const indent = 1 + row.depth * 2
           if (node?.dir) {

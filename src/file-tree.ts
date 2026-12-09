@@ -3,14 +3,13 @@ import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { TreeItem } from "tui"
 
-/** A file or folder in the explorer. `value` is its path relative to the root, with `/`. */
-export interface FileNode extends TreeItem {
-  value: string
-  label: string
+/** What the explorer knows about a path besides its tree row. */
+export interface FileInfo {
+  /** The tree row. `value` is the path relative to the root, with `/`. */
+  item: TreeItem
   dir: boolean
   /** Whether a folder's entries have been read. */
   loaded: boolean
-  children?: FileNode[]
 }
 
 /** Never shown, never walked. */
@@ -36,12 +35,12 @@ const SKIP_WALK = new Set([
 const WALK_LIMIT = 50_000
 
 /** Folders first, then files, each by name without regard to case. */
-function byName(a: FileNode, b: FileNode) {
+function byName(a: FileInfo, b: FileInfo) {
   if (a.dir !== b.dir) {
     return a.dir ? -1 : 1
   }
-  const left = a.label.toLowerCase()
-  const right = b.label.toLowerCase()
+  const left = a.item.label.toLowerCase()
+  const right = b.item.label.toLowerCase()
   return left < right ? -1 : left > right ? 1 : 0
 }
 
@@ -62,40 +61,40 @@ function isDirectory(root: string, path: string, entry: Dirent) {
 /**
  * The project's files as a tree whose folders are read the first time they open, so a repo of any
  * size starts at once. `items()` returns a new array whenever a folder is read, so the Tree
- * component sees the change.
+ * component sees the change. The rows are plain `TreeItem`s, with what else is known kept beside
+ * them: a native build then hands the Tree the very objects it was given, not copies.
  */
 export function createFileTree(root: string) {
-  const nodes = new Map<string, FileNode>()
+  const nodes = new Map<string, FileInfo>()
 
-  function read(path: string): FileNode[] {
+  function read(path: string): TreeItem[] {
     let entries: Dirent[]
     try {
       entries = readdirSync(join(root, path), { withFileTypes: true })
     } catch {
       return []
     }
-    const list: FileNode[] = []
+    const list: FileInfo[] = []
     for (const entry of entries) {
       if (HIDDEN.has(entry.name)) {
         continue
       }
       const value = path ? `${path}/${entry.name}` : entry.name
       const dir = isDirectory(root, value, entry)
-      const node: FileNode = {
+      const item: TreeItem = {
         value,
         label: entry.name,
-        dir,
-        loaded: !dir,
         // An unread folder gets one placeholder child, so the tree draws it as one that opens.
-        children: dir ? [{ value: `${value}/\u0000`, label: "…", dir: false, loaded: true }] : undefined,
+        children: dir ? [{ value: `${value}/\u0000`, label: "…" }] : undefined,
       }
-      nodes.set(value, node)
-      list.push(node)
+      const info: FileInfo = { item, dir, loaded: !dir }
+      nodes.set(value, info)
+      list.push(info)
     }
-    return list.sort(byName)
+    return list.sort(byName).map((info) => info.item)
   }
 
-  let items: FileNode[] = read("")
+  let items: TreeItem[] = read("")
 
   /** Reads a folder's entries if they haven't been read yet. */
   function load(path: string) {
@@ -103,7 +102,7 @@ export function createFileTree(root: string) {
     if (!node || !node.dir || node.loaded) {
       return
     }
-    node.children = read(path)
+    node.item.children = read(path)
     node.loaded = true
     items = items.slice()
   }
