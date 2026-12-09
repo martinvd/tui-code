@@ -752,6 +752,12 @@ export function createViewer(start: string, quit: () => void) {
         goUp()
         return true
       }
+      // The tree passes on Left from a top-level row with nothing to fold: `..` is its parent.
+      const topLevel = highlighted !== UP && !highlighted.includes("/")
+      if (key.name === "left" && !key.ctrl && !key.alt && topLevel && treeItems()[0] === UP_ROW) {
+        highlighted = UP
+        return true
+      }
       if (key.name === "char" && key.alone && key.text === ".") {
         goInto()
         return true
