@@ -18,6 +18,7 @@ import {
   type StyleInput,
   text,
   type Theme,
+  wrap,
   Tree,
   type TreeItem,
   truncate,
@@ -25,7 +26,18 @@ import {
 } from "tui"
 import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
-import { type Branch, type Change, type ChangeKind, type Diff, KIND_NAMES, readChanges, readDiff } from "./git.ts"
+import {
+  type Branch,
+  type Change,
+  type ChangeKind,
+  type Diff,
+  KIND_NAMES,
+  type PullMode,
+  readChanges,
+  readDiff,
+  type SyncAction,
+  sync,
+} from "./git.ts"
 import { fuzzyFind } from "./fuzzy.ts"
 import {
   loadSettings,
@@ -85,6 +97,18 @@ const style = styles({
   accent: { bg: SIDEBAR, fg: ACCENT },
   rule: { bg: EDITOR, fg: LINE },
   diffTag: { bg: EDITOR, fg: ACCENT },
+  button: { bg: ROW_RESTING, fg: TEXT },
+  buttonHover: { bg: ACCENT, fg: BRIGHT },
+  buttonBlocked: { bg: "#232323", fg: FAINT },
+  choiceOn: { bg: ROW_FOCUSED, fg: BRIGHT },
+  syncing: { bg: SIDEBAR, fg: MUTED, italic: true },
+  confirm: { bg: OVERLAY, fg: TEXT },
+  confirmTitle: { bg: OVERLAY, fg: BRIGHT, bold: true },
+  confirmHint: { bg: OVERLAY, fg: MUTED },
+  toast: { bg: OVERLAY, fg: TEXT },
+  toastTitle: { bg: OVERLAY, fg: BRIGHT, bold: true },
+  toastFailed: { bg: OVERLAY, fg: REMOVED_SIGN },
+  toastDone: { bg: OVERLAY, fg: ADDED_SIGN },
   hunk: { bg: HUNK_BG, fg: MUTED },
   ignored: { fg: IGNORED },
 })
@@ -174,6 +198,42 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   let changes: Change[] | null = null
   /** The branch the changes are measured from, while `changes` is set. */
   let branch: Branch | null = null
+  /** Whether the repository has a remote to publish a branch to. */
+  let hasRemote = false
+  /** How the git config says a pull combines commits when both sides have new ones. */
+  let pullMode: PullMode = { mode: "ask", setting: "", alwaysMerge: false }
+  /** What the heading button under the pointer would do, shown in the status bar. */
+  let hoverHint = ""
+  /** Whether the rebase-or-merge choice is open, and which of the two is highlighted. */
+  let choosing = false
+  let choice: "pull-rebase" | "pull-merge" = "pull-rebase"
+  /** The push, pull or fetch under way, or "" when none is. */
+  let syncing: SyncAction | "" = ""
+  /**
+   * What the last push, pull or fetch said, in a box at the bottom right. A failure stays until
+   * the next key; anything else goes by itself after a few seconds.
+   */
+  const notice = { title: "", detail: "", failed: false, id: 0 }
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  const NOTICE_MS = 4000
+
+  function tell(title: string, detail: string, failed: boolean) {
+    notice.title = title
+    notice.detail = detail
+    notice.failed = failed
+    const id = ++notice.id
+    clearTimeout(noticeTimer)
+    if (!failed) {
+      noticeTimer = setTimeout(() => {
+        if (notice.id === id) {
+          notice.title = ""
+          app.redraw()
+        }
+      }, NOTICE_MS)
+    }
+  }
+  /** Whether the force push confirmation is open. */
+  let confirmingForce = false
   let changeHighlighted = ""
   /** Whether the viewer shows the open file's diff rather than the file. */
   let showDiff = false
@@ -207,7 +267,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           return
         }
       }
-      const head = status ? `${status.branch.name} ${status.branch.ahead} ${status.branch.behind}\n` : ""
+      const head = status ? `${JSON.stringify(status.branch)} ${status.remote} ${JSON.stringify(status.pull)}\n` : ""
       const seen = next ? head + next.map((change) => `${change.kind}${change.staged ? "+" : " "}${change.path}`).join("\n") : "-"
       const before = showDiff ? diffs.get(openPath) : undefined
       diffs.clear()
@@ -215,6 +275,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       changesSeen = seen
       changes = next
       branch = status?.branch ?? null
+      hasRemote = status?.remote ?? false
+      pullMode = status?.pull ?? pullMode
       if (next && !next.some((change) => change.path === changeHighlighted)) {
         changeHighlighted = next[0]?.path ?? ""
       }
@@ -348,6 +410,67 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     openPath = path
     showDiff = true
     across = 0
+  }
+
+  const SYNCING: Record<SyncAction, string> = {
+    push: "Pushing…",
+    "force-push": "Force pushing…",
+    publish: "Publishing…",
+    pull: "Pulling…",
+    "pull-ff": "Pulling…",
+    "pull-rebase": "Rebasing…",
+    "pull-merge": "Merging…",
+    fetch: "Fetching…",
+  }
+
+  /**
+   * Pushes, pulls or fetches in the background, then says how it went. A push of a branch with no
+   * upstream publishes it instead.
+   */
+  function runSync(wanted: SyncAction) {
+    if (syncing) {
+      return
+    }
+    const on = branch
+    if (!on) {
+      tell("Nothing to sync", "This folder isn't in a git repository.", true)
+      return
+    }
+    if (on.detached && wanted !== "fetch") {
+      tell("Nothing to sync", "No branch is checked out, so there is nothing to push or pull.", true)
+      return
+    }
+    const action: SyncAction = wanted === "push" && !on.upstream ? "publish" : wanted
+    if (action !== "push" && action !== "publish" && action !== "fetch" && !on.upstream) {
+      tell(`${on.name} has no upstream`, "Push it first to publish it, then it can be pulled.", true)
+      return
+    }
+    syncing = action
+    notice.title = ""
+    const from = root
+    void sync(from, action, on).then((result) => {
+      syncing = ""
+      if (closed || from !== root) {
+        return
+      }
+      tell(result.title, result.detail, !result.ok)
+      refreshChanges()
+      app.redraw()
+    })
+  }
+
+  /** Asks before a force push; Enter in the confirmation runs it. */
+  function askForcePush() {
+    if (!branch || branch.detached || !branch.upstream) {
+      runSync("force-push")
+      return
+    }
+    confirmingForce = true
+  }
+
+  /** Where focus goes after a command that leaves the screen as it was. */
+  function stay() {
+    return openPath ? "viewer" : "files"
   }
 
   /** Moves to the changes panel. Returns the part to focus next. */
@@ -544,6 +667,12 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   const commands = new Map<string, () => string>([
     ["Open Settings", openSettings],
     ["Show Changes", showChanges],
+    ["Pull", () => (runSync("pull"), stay())],
+    ["Pull with Rebase", () => (runSync("pull-rebase"), stay())],
+    ["Pull with Merge", () => (runSync("pull-merge"), stay())],
+    ["Push", () => (runSync("push"), stay())],
+    ["Force Push", () => (askForcePush(), stay())],
+    ["Fetch", () => (runSync("fetch"), stay())],
   ])
 
   /** Quick open's query starts with `>` for commands; without it, it searches files. */
@@ -703,6 +832,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         trap: true,
         keysFirst: (key) => {
           warning = ""
+          if (key.name !== "mouse") {
+            notice.title = ""
+          }
           if (app.focused().startsWith("files") && foldEmpty(key)) {
             return true
           }
@@ -719,6 +851,16 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         },
         // Keys the focused part didn't take. An open layer keeps its keys from `runApp`'s handler.
         keys: (key) => keys(key),
+        // A move no part took: redraw when it goes onto a heading button or off one, so the button
+        // lights up and the status bar says what it does.
+        mouse: (key) => {
+          const mouse = key.mouse
+          if (mouse?.action !== "move") {
+            return false
+          }
+          const over = headingButtons.some((button) => mouse.y === headingRow && mouse.x >= button.x && mouse.x < button.x + button.columns)
+          return over || hoverHint !== ""
+        },
       }),
     }),
   })
@@ -744,7 +886,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   function drawChanges(frame: Frame, rect: Rect, list: Change[], on: Branch | null) {
     paint(frame, rect, style.sidebar)
     const [title, body] = split(rect, "rows", [1, -1])
-    drawChangesTitle(frame, title, list.length, on)
+    drawChangesTitle(frame, title, on)
     Listbox.Root(
       frame,
       {
@@ -808,37 +950,394 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     )
   }
 
+  /** "1 commit", "2 commits". */
+  function commits(count: number) {
+    return count === 1 ? "1 commit" : `${count} commits`
+  }
+
+  /** Whether there are changes to tracked files: what keeps a rebase from starting. */
+  function uncommitted() {
+    return (changes ?? []).some((change) => change.kind !== "U")
+  }
+
+  /** What the config said, for a hint: " (pull.rebase in your git config)". */
+  function fromConfig() {
+    return pullMode.setting ? ` (${pullMode.setting} in your git config)` : ""
+  }
+
+  interface HeadingButton {
+    /** With the commit count, and without it for a narrow sidebar. */
+    label: string
+    short: string
+    hint: string
+    run: () => void
+    /** Drawn grey: clicking it only says why it can't run. */
+    blocked?: boolean
+  }
+
   /**
-   * The panel's heading says what the changes are measured from: "Changes on main ↑2 ↓1", or
-   * "Changes at 1a2b3c4" with no branch. The count goes at the right. Where the sidebar is narrow,
-   * the branch keeps its room and "Changes on" goes first.
+   * The buttons the branch needs now. Each says what it does: Pull when the branch can only move
+   * forward, Rebase or Merge when both sides have commits and the git config says which, and
+   * "Pull…" to choose when it doesn't. Push is grey while there is something to pull first.
    */
-  function drawChangesTitle(frame: Frame, title: Rect, count: number, on: Branch | null) {
+  function headingButtonsFor(on: Branch): HeadingButton[] {
+    if (!on.upstream) {
+      if (!hasRemote || on.unborn) {
+        return []
+      }
+      return [
+        {
+          label: "Publish",
+          short: "Publish",
+          hint: `Push ${on.name} to the remote and pull from it from now on.`,
+          run: () => runSync("publish"),
+        },
+      ]
+    }
+    const buttons: HeadingButton[] = []
+    const where = on.upstream
+    if (on.behind) {
+      const count = `↓${on.behind}`
+      if (!on.ahead && !pullMode.alwaysMerge) {
+        buttons.push({
+          label: `${count} Pull`,
+          short: "Pull",
+          hint: `Bring in ${commits(on.behind)} from ${where}. Your branch moves forward; nothing is merged or rewritten.`,
+          run: () => runSync("pull-ff"),
+        })
+      } else if (pullMode.mode === "rebase" && on.ahead) {
+        const dirty = uncommitted() ? " You have uncommitted changes: commit or stash them first." : ""
+        buttons.push({
+          label: `${count} Rebase`,
+          short: "Rebase",
+          hint: `Put your ${commits(on.ahead)} on top of the ${on.behind} from ${where}${fromConfig()}.${dirty}`,
+          run: () => runSync("pull-rebase"),
+        })
+      } else if (pullMode.mode === "merge" || pullMode.alwaysMerge) {
+        buttons.push({
+          label: `${count} Merge`,
+          short: "Merge",
+          hint: `Merge the ${commits(on.behind)} from ${where} with a merge commit${fromConfig()}.`,
+          run: () => runSync(pullMode.alwaysMerge ? "pull" : "pull-merge"),
+        })
+      } else {
+        buttons.push({
+          label: `${count} Pull…`,
+          short: "Pull…",
+          hint: `You and ${where} both have new commits. Click to choose rebase or merge.`,
+          run: () => {
+            choice = "pull-rebase"
+            choosing = true
+          },
+        })
+      }
+    }
+    if (on.ahead) {
+      const blocked = on.behind > 0
+      buttons.push({
+        label: `↑${on.ahead} Push`,
+        short: "Push",
+        hint: blocked
+          ? `${where} has ${commits(on.behind)} you don't, so git would refuse the push. Pull first.`
+          : `Push your ${commits(on.ahead)} to ${where}.`,
+        blocked,
+        run: blocked
+          ? () => tell("Pull first", `${where} has ${commits(on.behind)} you don't have, so git would refuse the push. Pull them in, then push.`, true)
+          : () => runSync("push"),
+      })
+    }
+    return buttons
+  }
+
+  /** The heading's buttons as last drawn, and the row they are on, for a click to find. */
+  let headingButtons: { x: number; columns: number; run: () => void }[] = []
+  let headingRow = -1
+
+  const SyncButtons = definePrimitive({
+    name: "sync-buttons",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      // The heading row: a press on a button runs it. Not focusable: the keys use the commands.
+      Row: part("row", {
+        mouse: (key) => {
+          const mouse = key.mouse
+          if (mouse?.action !== "press" || mouse.button !== "left") {
+            return false
+          }
+          const hit = headingButtons.find((button) => mouse.x >= button.x && mouse.x < button.x + button.columns)
+          if (!hit) {
+            return false
+          }
+          hit.run()
+          return true
+        },
+      }),
+    }),
+  })
+
+  /**
+   * The panel's heading says what the changes are measured from: "Changes on main", or "Changes at
+   * 1a2b3c4" with no branch. At the right are the buttons the branch needs now. Where the sidebar
+   * is narrow, "Changes on" goes first, then the buttons lose their counts, then the name is cut.
+   */
+  function drawChangesTitle(frame: Frame, title: Rect, on: Branch | null) {
     const end = title.x + title.columns - 1
+    const buttons = on && !on.detached && !syncing ? headingButtonsFor(on) : []
     let right = end
-    if (count > 0) {
-      const label = String(count)
+    headingButtons = []
+    headingRow = title.y
+    if (syncing) {
+      const label = SYNCING[syncing]
       right = end - widthOf(label)
-      text(frame, right, title.y, label, style.titlePath)
+      text(frame, right, title.y, label, style.syncing)
       right -= 1
     }
-    const sync = on ? [on.ahead ? `↑${on.ahead}` : "", on.behind ? `↓${on.behind}` : ""].filter(Boolean).join(" ") : ""
-    const lead = on ? (on.detached ? "Changes at " : "Changes on ") : "Changes"
     const name = on?.name ?? ""
+    const width = (labels: string[]) => labels.reduce((sum, label) => sum + widthOf(label) + 3, 0)
+    const full = buttons.map((button) => button.label)
+    // Keep at least 8 columns, or the whole name, for the branch.
+    const wanted = Math.min(8, widthOf(name))
+    const compact = right - (title.x + 1) - width(full) < wanted
+    for (const button of [...buttons].reverse()) {
+      const label = compact ? button.short : button.label
+      const columns = widthOf(label) + 2
+      const x = right - columns
+      const hover = frame.pointer.y === title.y && frame.pointer.x >= x && frame.pointer.x < x + columns
+      const look = button.blocked ? style.buttonBlocked : hover ? style.buttonHover : style.button
+      text(frame, x, title.y, ` ${label} `, look)
+      if (hover) {
+        hoverHint = button.hint
+      }
+      headingButtons.push({ x, columns, run: button.run })
+      right = x - 1
+    }
+    SyncButtons.Root(frame, { id: "sync-buttons", agent: "hidden" }, (root) => SyncButtons.Row(root, title, () => {}))
+
+    const lead = on ? (on.detached ? "Changes at " : "Changes on ") : "Changes"
     const room = right - (title.x + 1)
-    const syncWidth = sync ? widthOf(sync) + 1 : 0
-    // Drop the words before the branch, then the ahead and behind counts, before cutting the name.
-    const showLead = !name || widthOf(lead) + widthOf(name) + syncWidth <= room
-    const showSync = sync !== "" && (showLead ? widthOf(lead) : 0) + Math.min(widthOf(name), 8) + syncWidth <= room
+    const showLead = !name || widthOf(lead) + widthOf(name) <= room
     let x = title.x + 1
     if (showLead) {
       x = text(frame, x, title.y, lead, name ? style.titlePath : style.title)
     }
-    const nameRoom = right - x - (showSync ? syncWidth : 0)
-    x = text(frame, x, title.y, truncate(name, Math.max(0, nameRoom)), style.title)
-    if (showSync) {
-      text(frame, x + 1, title.y, sync, style.titlePath)
+    text(frame, x, title.y, truncate(name, Math.max(0, right - x)), style.title)
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Rebase or merge: asked when both sides have commits and the git config doesn't say how.
+
+  /** The choice's two rows as last drawn, for a click to find. */
+  let choiceRows: { y: number; action: "pull-rebase" | "pull-merge" }[] = []
+
+  function closeChoice(run: boolean) {
+    choosing = false
+    focusNext = stay()
+    if (run) {
+      runSync(choice)
     }
+  }
+
+  const PullChoice = definePrimitive({
+    name: "pull-choice",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      Layer: part("layer", {
+        trap: true,
+        // First, before the focused part: Enter and the arrows must not reach the explorer.
+        keysFirst: (key) => {
+          if (key.name === "mouse") {
+            const mouse = key.mouse
+            const row = choiceRows.find((each) => each.y === mouse?.y)
+            if (mouse?.action === "press" && mouse.button === "left" && row) {
+              choice = row.action
+              closeChoice(true)
+            }
+            return true
+          }
+          if (key.name === "escape") {
+            closeChoice(false)
+          } else if (key.name === "enter") {
+            closeChoice(true)
+          } else if (key.name === "up" || key.name === "down" || key.name === "tab") {
+            choice = choice === "pull-rebase" ? "pull-merge" : "pull-rebase"
+          } else if (key.name === "char" && key.alone && key.text.toLowerCase() === "r") {
+            choice = "pull-rebase"
+            closeChoice(true)
+          } else if (key.name === "char" && key.alone && key.text.toLowerCase() === "m") {
+            choice = "pull-merge"
+            closeChoice(true)
+          }
+          return true
+        },
+      }),
+    }),
+  })
+
+  function drawPullChoice(frame: Frame) {
+    const on = branch
+    const open = choosing && on !== null
+    choiceRows = []
+    PullChoice.Root(frame, { id: "pull-choice", label: "Rebase or merge", agent: "hidden" }, (root) => {
+      if (!open || !on) {
+        return
+      }
+      const width = Math.min(frame.rect.columns - 4, 66)
+      const inner = width - 6
+      const intro = wrap(
+        `You have ${commits(on.ahead)} that ${on.upstream} doesn't, and it has ${commits(on.behind)} you don't. How do you want to combine them?`,
+        inner,
+      )
+      const options: { action: "pull-rebase" | "pull-merge"; name: string; what: string }[] = [
+        { action: "pull-rebase", name: "Rebase", what: `put your ${commits(on.ahead)} on top of theirs` },
+        { action: "pull-merge", name: "Merge", what: "add a merge commit that joins both" },
+      ]
+      const note = uncommitted() ? wrap("You have uncommitted changes: a rebase won't start until you commit or stash them.", inner) : []
+      const rows = 1 + 1 + 1 + intro.length + 1 + options.length + 1 + (note.length ? note.length + 1 : 0) + 1 + 1
+      const box: Rect = {
+        x: Math.floor((frame.rect.columns - width) / 2),
+        y: Math.max(1, Math.floor((frame.rect.rows - rows) / 3)),
+        columns: width,
+        rows: Math.min(rows, frame.rect.rows - 2),
+      }
+      PullChoice.Layer(root, box, () => {
+        paint(frame, box, style.confirm)
+        let y = box.y + 1
+        text(frame, box.x + 3, y, "Both sides have new commits", style.confirmTitle)
+        y += 2
+        for (const line of intro) {
+          text(frame, box.x + 3, y++, line, style.confirm)
+        }
+        y++
+        for (const option of options) {
+          const on = option.action === choice
+          const ground = on ? style.choiceOn : style.confirm
+          paint(frame, { x: box.x + 2, y, columns: box.columns - 4, rows: 1 }, ground)
+          const x = text(frame, box.x + 3, y, `${on ? "›" : " "} ${option.name}`, mergeStyles(ground, { bold: true }))
+          text(frame, Math.max(x + 2, box.x + 14), y, truncate(option.what, box.x + box.columns - 3 - Math.max(x + 2, box.x + 14)), ground)
+          choiceRows.push({ y, action: option.action })
+          y++
+        }
+        y++
+        if (note.length) {
+          for (const line of note) {
+            text(frame, box.x + 3, y++, line, style.confirmHint)
+          }
+          y++
+        }
+        text(frame, box.x + 3, y, truncate("↑↓ choose   Enter run   Esc cancel", inner), style.confirmHint)
+      })
+    })
+  }
+
+  /** The last push, pull or fetch's notice, in the bottom right corner above the status bar. */
+  function drawNotice(frame: Frame, main: Rect) {
+    if (!notice.title) {
+      return
+    }
+    const width = Math.min(58, main.columns - 4)
+    if (width < 20) {
+      return
+    }
+    const inner = width - 5
+    const lines = notice.detail ? wrap(notice.detail, inner) : []
+    const hint = notice.failed ? "Press any key to close" : ""
+    // A row of padding, the title, then a gap and the detail, then a gap and the hint, and padding.
+    const rows = 3 + (lines.length ? lines.length + 1 : 0) + (hint ? 2 : 0)
+    const box: Rect = {
+      x: main.x + main.columns - width - 2,
+      y: Math.max(main.y, main.y + main.rows - rows - 1),
+      columns: width,
+      rows: Math.min(rows, main.rows),
+    }
+    paint(frame, box, style.toast)
+    const mark = notice.failed ? style.toastFailed : style.toastDone
+    for (let y = box.y; y < box.y + box.rows; y++) {
+      text(frame, box.x, y, "▌", mark)
+    }
+    let y = box.y + 1
+    text(frame, box.x + 3, y, truncate(notice.title, inner), style.toastTitle)
+    y += 2
+    for (const line of lines) {
+      if (y >= box.y + box.rows - 1) {
+        break
+      }
+      text(frame, box.x + 3, y, line, style.toast)
+      y++
+    }
+    if (hint && box.rows > 4) {
+      text(frame, box.x + 3, box.y + box.rows - 2, truncate(hint, inner), style.confirmHint)
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Force push: a confirmation over everything, since it replaces commits on the remote.
+
+  const ForceConfirm = definePrimitive({
+    name: "force-confirm",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      Layer: part("layer", {
+        trap: true,
+        // First, before the focused part: Enter must not reach the explorer behind it.
+        keysFirst: (key) => {
+          if (key.name === "mouse") {
+            return true
+          }
+          if (key.name === "escape" || (key.name === "char" && key.alone && key.text.toLowerCase() === "n")) {
+            confirmingForce = false
+            focusNext = stay()
+            return true
+          }
+          if (key.name === "enter" || (key.name === "char" && key.alone && key.text.toLowerCase() === "y")) {
+            confirmingForce = false
+            focusNext = stay()
+            runSync("force-push")
+            return true
+          }
+          // Nothing else reaches the screen behind it while it's open.
+          return true
+        },
+      }),
+    }),
+  })
+
+  function drawForceConfirm(frame: Frame) {
+    const on = branch
+    const open = confirmingForce && on !== null
+    const lines = on
+      ? [
+          `Force push ${on.name} to ${on.upstream}?`,
+          "",
+          "This replaces the remote branch with yours. It stops if the",
+          "remote has commits you haven't fetched, so none are lost unseen.",
+        ]
+      : []
+    const width = Math.min(frame.rect.columns - 4, Math.max(...lines.map((line) => widthOf(line)), 30) + 6)
+    const box: Rect = {
+      x: Math.floor((frame.rect.columns - width) / 2),
+      y: Math.max(1, Math.floor(frame.rect.rows / 3) - 3),
+      columns: width,
+      rows: lines.length + 4,
+    }
+    ForceConfirm.Root(frame, { id: "force-confirm", label: "Force push", agent: "hidden" }, (root) => {
+      if (!open) {
+        return
+      }
+      ForceConfirm.Layer(root, box, () => {
+        paint(frame, box, style.confirm)
+        lines.forEach((line, row) => {
+          text(frame, box.x + 3, box.y + 1 + row, truncate(line, box.columns - 6), row === 0 ? style.confirmTitle : style.confirm)
+        })
+        const hint = "Enter force push   Esc cancel"
+        text(frame, box.x + 3, box.y + box.rows - 2, truncate(hint, box.columns - 6), style.confirmHint)
+      })
+    })
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1134,6 +1633,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       text(frame, rect.x + 1, rect.y, truncate(warning, rect.columns - 2), style.warning)
       return
     }
+    if (hoverHint) {
+      text(frame, rect.x + 1, rect.y, truncate(hoverHint, rect.columns - 2), style.statusKey)
+      return
+    }
     const focused = app.focused()
     const inViewer = focused.startsWith("viewer")
     const hints: [string, string][] = inViewer
@@ -1295,13 +1798,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     Shell.Root(frame, { id: "shell", agent: "hidden" }, (shell) =>
       Shell.Screen(shell, frame.rect, () => drawScreen(frame)),
     )
-    if (focusNext && !quick.open) {
+    if (focusNext && !quick.open && !confirmingForce && !choosing) {
       app.focus(focusNext)
       focusNext = ""
     }
   }
 
   function drawScreen(frame: Frame) {
+    hoverHint = ""
+    headingButtons = []
     paint(frame, frame.rect, style.editor)
     const [main, status] = split(frame.rect, "rows", [-1, 1])
     const [explorer, divider, viewer] = split(main, "columns", [sideBarWidth(main.columns), 1, -1])
@@ -1312,6 +1817,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     drawViewer(frame, viewer)
     drawStatus(frame, status)
     drawResize(frame, main, divider)
+    drawNotice(frame, main)
+    drawForceConfirm(frame)
+    drawPullChoice(frame)
     if (quick.open) {
       drawQuickOpen(frame)
     }
@@ -1404,6 +1912,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     close: () => {
       closed = true
       clearInterval(poll)
+      clearTimeout(noticeTimer)
       watcher.close()
       stopSettings()
     },

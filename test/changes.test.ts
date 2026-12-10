@@ -1,12 +1,18 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { createTestApp } from "tui"
-import { parseBranch, parseDiff, parseStatus } from "../src/git.ts"
+import { parseBranch, parseDiff, parsePullMode, parseStatus } from "../src/git.ts"
 import { createViewer, theme } from "../src/viewer.ts"
+
+// The git the app runs must not read the user's own config, such as pull.rebase, or ask who they are.
+process.env.GIT_CONFIG_GLOBAL = "/dev/null"
+process.env.GIT_CONFIG_NOSYSTEM = "1"
+process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = "test"
+process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = "test@example.com"
 
 const viewers: { close: () => void }[] = []
 after(() => {
@@ -60,7 +66,7 @@ function sidebar(app: Awaited<ReturnType<typeof start>>["app"]) {
 test("the changes panel lists changed, added and deleted files above the explorer", async () => {
   const { app } = await start(repo())
   const rows = sidebar(app)
-  assert.match(rows[0] ?? "", /^ Changes on main +3$/, rows.join("\n"))
+  assert.match(rows[0] ?? "", /^ Changes on main$/, rows.join("\n"))
   assert.match(rows[1] ?? "", /^ {2}a\.txt +M$/)
   assert.match(rows[2] ?? "", /^ {2}new\.txt +U$/)
   assert.match(rows[3] ?? "", /^ {2}gone\.txt sub +D$/)
@@ -147,7 +153,7 @@ test("status paths are made relative to the folder shown, renames keep where the
     "## main...origin/main\0R  src/new.ts\0src/old.ts\0 M src/a.ts\0?? src/n/x.ts\0",
     "src/",
   )
-  assert.deepEqual(branch, { name: "main", detached: false, ahead: 0, behind: 0 })
+  assert.deepEqual(branch, { name: "main", detached: false, upstream: "origin/main", unborn: false, ahead: 0, behind: 0 })
   assert.deepEqual(changes, [
     { path: "a.ts", from: "", kind: "M", staged: false },
     { path: "n/x.ts", from: "", kind: "U", staged: false },
@@ -156,47 +162,308 @@ test("status paths are made relative to the folder shown, renames keep where the
 })
 
 test("the branch line gives the name, commits ahead and behind, or no branch", () => {
+  const none = { name: "", detached: false, upstream: "", unborn: false, ahead: 0, behind: 0 }
   assert.deepEqual(parseBranch("## feature/x...origin/feature/x [ahead 2, behind 1]"), {
+    ...none,
     name: "feature/x",
-    detached: false,
+    upstream: "origin/feature/x",
     ahead: 2,
     behind: 1,
   })
-  assert.deepEqual(parseBranch("## main...origin/main [gone]"), { name: "main", detached: false, ahead: 0, behind: 0 })
-  assert.deepEqual(parseBranch("## No commits yet on trunk"), { name: "trunk", detached: false, ahead: 0, behind: 0 })
-  assert.deepEqual(parseBranch("## HEAD (no branch)"), { name: "", detached: true, ahead: 0, behind: 0 })
+  assert.deepEqual(parseBranch("## main...origin/main [gone]"), { ...none, name: "main" })
+  assert.deepEqual(parseBranch("## main"), { ...none, name: "main" })
+  assert.deepEqual(parseBranch("## No commits yet on trunk"), { ...none, name: "trunk", unborn: true })
+  assert.deepEqual(parseBranch("## HEAD (no branch)"), { ...none, detached: true })
 })
 
-test("the heading follows a checkout, shows a commit with no branch, and how far ahead it is", async () => {
-  const root = repo()
-  const { app, viewer } = await start(root, 120)
-  const heading = () => sidebar(app)[0] ?? ""
-  const wait = async (ok: () => boolean) => {
-    for (let i = 0; i < 100 && !ok(); i++) {
-      await new Promise((done) => setTimeout(done, 50))
-      app.settle()
-    }
-    assert.ok(ok(), heading())
-  }
-  git(root, "checkout", "-q", "-b", "topic")
-  await wait(() => /^ Changes on topic +3$/.test(heading()))
-  git(root, "checkout", "-q", "--detach")
-  await wait(() => /^ Changes at [0-9a-f]{7,} +3$/.test(heading()))
+/** Whether the screen shows this text, a notice's title included. */
+function screenHas(app: Awaited<ReturnType<typeof start>>["app"], value: string) {
+  return app.screen().join("\n").includes(value) || notice(app).includes(value)
+}
 
-  // A clone one commit ahead of where it came from.
-  const clone = mkdtempSync(join(tmpdir(), "tui-code-clone-"))
-  git(clone, "clone", "-q", root, ".")
-  git(clone, "commit", "-q", "--allow-empty", "-m", "ahead")
-  viewer.close()
-  const other = await start(clone, 120)
-  assert.match(sidebar(other.app)[0] ?? "", /^ Changes on topic ↑1 *$|^ Changes on main ↑1 *$/)
+/** The notice box's text as one paragraph: what follows its colored edge on each row. */
+function notice(app: Awaited<ReturnType<typeof start>>["app"]) {
+  return app
+    .screen()
+    .filter((line) => line.includes("▌"))
+    .map((line) => line.slice(line.indexOf("▌") + 1).trim())
+    .filter(Boolean)
+    .join(" ")
+}
+
+/** Waits until `ok` holds, drawing as it goes: git runs in the background. */
+async function until(app: Awaited<ReturnType<typeof start>>["app"], ok: () => boolean) {
+  for (let i = 0; i < 200 && !ok(); i++) {
+    await new Promise((done) => setTimeout(done, 25))
+    app.settle()
+  }
+  assert.ok(ok(), app.screen().join("\n"))
+}
+
+test("the heading follows a checkout, and shows a commit with no branch", async () => {
+  const root = repo()
+  const { app } = await start(root, 120)
+  const heading = () => sidebar(app)[0] ?? ""
+  git(root, "checkout", "-q", "-b", "topic")
+  await until(app, () => heading() === " Changes on topic")
+  git(root, "checkout", "-q", "--detach")
+  await until(app, () => /^ Changes at [0-9a-f]{7,}$/.test(heading()))
 })
 
 test("a long branch name keeps its room in a narrow sidebar", async () => {
   const root = repo()
   git(root, "checkout", "-q", "-b", "a-rather-long-branch-name")
   const { app } = await start(root)
-  assert.match(sidebar(app)[0] ?? "", /^ a-rather-long-bran\S*… 3$/, sidebar(app).join("\n"))
+  assert.match(sidebar(app)[0] ?? "", /^ a-rather-long-branch\S*…$/, sidebar(app).join("\n"))
+})
+
+/** A bare repository with one commit on main, and two clones of it, `mine` and `theirs`. */
+function remote() {
+  const folder = mkdtempSync(join(tmpdir(), "tui-code-remote-"))
+  const bare = join(folder, "remote.git")
+  git(folder, "init", "-q", "--bare", "-b", "main", bare)
+  const seed = join(folder, "seed")
+  git(folder, "clone", "-q", bare, seed)
+  git(seed, "checkout", "-q", "-b", "main")
+  writeFileSync(join(seed, "a.txt"), "one\n")
+  git(seed, "add", ".")
+  git(seed, "commit", "-q", "-m", "first")
+  git(seed, "push", "-q", "-u", "origin", "main")
+  const mine = join(folder, "mine")
+  const theirs = join(folder, "theirs")
+  git(folder, "clone", "-q", bare, mine)
+  git(folder, "clone", "-q", bare, theirs)
+  return { mine, theirs }
+}
+
+/** Clicks the heading's button with this label. */
+function press(app: Awaited<ReturnType<typeof start>>["app"], label: string) {
+  const at = app.find(` ${label} `)
+  assert.ok(at && at.y === 0, app.screen().join("\n"))
+  app.click(at.x + 1, at.y)
+}
+
+test("↑ pushes the commits the remote doesn't have", async () => {
+  const { mine } = remote()
+  const { app } = await start(mine, 120)
+  assert.equal(sidebar(app)[0], " Changes on main")
+  git(mine, "commit", "-q", "--allow-empty", "-m", "mine")
+  await until(app, () => (sidebar(app)[0] ?? "").endsWith(" ↑1 Push"))
+  press(app, "↑1 Push")
+  await until(app, () => screenHas(app, "Pushed to origin/main") === true)
+  await until(app, () => sidebar(app)[0] === " Changes on main")
+  // The message goes with the next key.
+  app.press("down")
+  assert.doesNotMatch(app.screen().join("\n"), /Pushed/)
+})
+
+test("Fetch shows what's new on the remote, and ↓ pulls it", async () => {
+  const { mine, theirs } = remote()
+  git(theirs, "commit", "-q", "--allow-empty", "-m", "theirs")
+  git(theirs, "push", "-q")
+  const { app } = await start(mine, 120)
+  assert.equal(sidebar(app)[0], " Changes on main")
+  app.press("ctrl+p")
+  app.type(">fetch")
+  app.press("enter")
+  await until(app, () => (sidebar(app)[0] ?? "").endsWith(" ↓1 Pull"))
+  press(app, "↓1 Pull")
+  await until(app, () => screenHas(app, "Pulled from origin/main") === true)
+  await until(app, () => sidebar(app)[0] === " Changes on main")
+})
+
+/** Both clones with a commit of their own, and `mine` fetched: the branches have diverged. */
+function diverged() {
+  const { mine, theirs } = remote()
+  git(theirs, "commit", "-q", "--allow-empty", "-m", "theirs")
+  git(theirs, "push", "-q")
+  git(mine, "commit", "-q", "--allow-empty", "-m", "mine")
+  git(mine, "fetch", "-q")
+  return { mine, theirs }
+}
+
+test("when both sides have commits and git config doesn't say how, Pull… asks", async () => {
+  const { mine } = diverged()
+  const { app } = await start(mine, 160, 30)
+  assert.match(sidebar(app)[0] ?? "", / ↓1 Pull… {3}↑1 Push$/)
+  // Push is grey until the remote's commit is pulled in, and a click says why.
+  const push = app.find(" ↑1 Push ")
+  assert.ok(push)
+  assert.equal(app.cell(push.x + 1, 0).fg, "#5a5a5a")
+  press(app, "↑1 Push")
+  assert.ok(screenHas(app, "Pull first"), app.screen().join("\n"))
+  app.press("down")
+
+  press(app, "↓1 Pull…")
+  assert.ok(screenHas(app, "Both sides have new commits"), app.screen().join("\n"))
+  assert.ok(screenHas(app, "› Rebase"))
+  app.press("down")
+  assert.ok(screenHas(app, "› Merge"))
+  app.press("escape")
+  assert.ok(!screenHas(app, "Both sides have new commits"))
+
+  press(app, "↓1 Pull…")
+  app.press("enter")
+  await until(app, () => screenHas(app, "Rebased onto origin/main"))
+  await until(app, () => (sidebar(app)[0] ?? "").endsWith(" ↑1 Push"))
+})
+
+test("with pull.rebase set the button says Rebase or Merge, and does that", async () => {
+  const { mine } = diverged()
+  git(mine, "config", "pull.rebase", "false")
+  const { app } = await start(mine, 160, 30)
+  assert.match(sidebar(app)[0] ?? "", / ↓1 Merge {3}↑1 Push$/)
+  git(mine, "config", "pull.rebase", "true")
+  await until(app, () => / ↓1 Rebase {3}↑1 Push$/.test(sidebar(app)[0] ?? ""))
+  git(mine, "config", "pull.rebase", "false")
+  await until(app, () => / ↓1 Merge {3}↑1 Push$/.test(sidebar(app)[0] ?? ""))
+  press(app, "↓1 Merge")
+  await until(app, () => screenHas(app, "Merged origin/main"))
+  // The merge commit is one more to push.
+  await until(app, () => (sidebar(app)[0] ?? "").endsWith(" ↑2 Push"))
+})
+
+test("pointing at a button says what it will do", async () => {
+  const { mine } = diverged()
+  git(mine, "config", "pull.rebase", "true")
+  const { app } = await start(mine, 160, 30)
+  const rebase = app.find(" ↓1 Rebase ")
+  assert.ok(rebase)
+  app.input(`\x1b[<35;${rebase.x + 3};1M`)
+  app.settle()
+  assert.match(app.screen().at(-1) ?? "", /Put your 1 commit on top of the 1 from origin\/main \(pull\.rebase in your git config\)/)
+  const push = app.find(" ↑1 Push ")
+  assert.ok(push)
+  app.input(`\x1b[<35;${push.x + 3};1M`)
+  app.settle()
+  assert.match(app.screen().at(-1) ?? "", /origin\/main has 1 commit you don't, so git would refuse the push\. Pull first\./)
+})
+
+test("a narrow sidebar drops the counts before the branch name", async () => {
+  const { mine } = diverged()
+  git(mine, "config", "pull.rebase", "true")
+  const { app } = await start(mine, 100, 24)
+  assert.match(sidebar(app)[0] ?? "", /^ main +Rebase {3}Push$/, sidebar(app).join("\n"))
+})
+
+test("Pull with Rebase rebases whatever the config says", async () => {
+  const { mine, theirs } = remote()
+  git(theirs, "commit", "-q", "--allow-empty", "-m", "theirs")
+  git(theirs, "push", "-q")
+  git(mine, "commit", "-q", "--allow-empty", "-m", "mine")
+  const { app } = await start(mine, 160)
+  app.press("ctrl+p")
+  app.type(">pull with rebase")
+  app.press("enter")
+  await until(app, () => screenHas(app, "Rebased onto origin/main") === true)
+  await until(app, () => (sidebar(app)[0] ?? "").endsWith(" ↑1 Push"))
+})
+
+test("a rejected push suggests what to do, and Force Push asks first, then replaces the remote", async () => {
+  const { mine } = remote()
+  // Rewrite the commit the remote has, as a rebase or an amend does.
+  git(mine, "commit", "-q", "--amend", "--allow-empty", "-m", "first, reworded")
+  const { app } = await start(mine, 160)
+  assert.match(sidebar(app)[0] ?? "", / ↓1 Pull… {3}↑1 Push$/)
+  app.press("ctrl+p")
+  app.type(">push")
+  assert.ok(screenHas(app, "Push"))
+  app.press("enter")
+  await until(app, () => screenHas(app, "Push failed") && screenHas(app, "The remote has commits you don't have"))
+
+  app.press("ctrl+p")
+  app.type(">force push")
+  app.press("enter")
+  assert.ok(app.find("Force push main to origin/main?"), app.screen().join("\n"))
+  app.press("escape")
+  assert.ok(!app.find("Force push main to origin/main?"))
+  assert.match(sidebar(app)[0] ?? "", / ↓1 Pull… {3}↑1 Push$/)
+
+  app.press("ctrl+p")
+  app.type(">force push")
+  app.press("enter")
+  app.press("enter")
+  await until(app, () => screenHas(app, "Force pushed to origin/main") === true)
+  await until(app, () => sidebar(app)[0] === " Changes on main")
+})
+
+test("a pull that would overwrite your changes stops, says which files, and keeps them", async () => {
+  const { mine, theirs } = remote()
+  writeFileSync(join(theirs, "a.txt"), "theirs\n")
+  git(theirs, "commit", "-q", "-am", "theirs")
+  git(theirs, "push", "-q")
+  git(mine, "fetch", "-q")
+  writeFileSync(join(mine, "a.txt"), "mine, not committed\n")
+  const { app } = await start(mine, 160, 30)
+  press(app, "↓1 Pull")
+  await until(app, () => screenHas(app, "Pull failed"))
+  assert.ok(screenHas(app, "You have changes to a.txt"), app.screen().join("\n"))
+  assert.ok(screenHas(app, "Press any key to close"))
+  assert.equal(readFileSync(join(mine, "a.txt"), "utf8"), "mine, not committed\n")
+  // The notice stays while the pointer moves, and goes with a key.
+  app.input("\x1b[<35;6;6M")
+  app.settle()
+  assert.ok(screenHas(app, "Pull failed"))
+  app.press("down")
+  assert.ok(!screenHas(app, "Pull failed"))
+})
+
+test("a pull that doesn't touch your changes goes ahead and keeps them", async () => {
+  const { mine, theirs } = remote()
+  writeFileSync(join(theirs, "b.txt"), "theirs\n")
+  git(theirs, "add", ".")
+  git(theirs, "commit", "-q", "-m", "theirs")
+  git(theirs, "push", "-q")
+  git(mine, "fetch", "-q")
+  writeFileSync(join(mine, "a.txt"), "mine, not committed\n")
+  const { app } = await start(mine, 160, 30)
+  press(app, "↓1 Pull")
+  await until(app, () => screenHas(app, "Pulled from origin/main"))
+  assert.equal(readFileSync(join(mine, "a.txt"), "utf8"), "mine, not committed\n")
+  assert.equal(readFileSync(join(mine, "b.txt"), "utf8"), "theirs\n")
+})
+
+test("a rebase pull with uncommitted changes says to commit or stash first", async () => {
+  const { mine, theirs } = remote()
+  git(theirs, "commit", "-q", "--allow-empty", "-m", "theirs")
+  git(theirs, "push", "-q")
+  writeFileSync(join(mine, "a.txt"), "mine, not committed\n")
+  const { app } = await start(mine, 160, 30)
+  app.press("ctrl+p")
+  app.type(">pull with rebase")
+  app.press("enter")
+  await until(app, () => screenHas(app, "Rebase failed"))
+  assert.ok(screenHas(app, "A rebase needs a clean working copy"), app.screen().join("\n"))
+  assert.equal(readFileSync(join(mine, "a.txt"), "utf8"), "mine, not committed\n")
+})
+
+test("a branch with no upstream can be published; a repo with no remote offers nothing", async () => {
+  const { mine } = remote()
+  git(mine, "checkout", "-q", "-b", "topic")
+  const { app } = await start(mine, 120)
+  assert.match(sidebar(app)[0] ?? "", /^ (Changes on )?topic +Publish$/)
+  press(app, "Publish")
+  await until(app, () => screenHas(app, "Published to origin/topic") === true)
+  await until(app, () => sidebar(app)[0] === " Changes on topic")
+
+  const plain = repo()
+  git(plain, "checkout", "-q", "-b", "topic")
+  const other = await start(plain, 120)
+  assert.equal(sidebar(other.app)[0], " Changes on topic")
+})
+
+test("git config decides how a pull combines commits, the branch's own setting first", () => {
+  const config = (entries: [string, string][]) => entries.map(([name, value]) => `${name}\n${value}\0`).join("")
+  assert.deepEqual(parsePullMode("", "main"), { mode: "ask", setting: "", alwaysMerge: false })
+  assert.deepEqual(parsePullMode(config([["pull.rebase", "true"]]), "main"), { mode: "rebase", setting: "pull.rebase", alwaysMerge: false })
+  assert.deepEqual(parsePullMode(config([["pull.rebase", "merges"]]), "main"), { mode: "rebase", setting: "pull.rebase", alwaysMerge: false })
+  assert.deepEqual(parsePullMode(config([["pull.rebase", "false"]]), "main"), { mode: "merge", setting: "pull.rebase", alwaysMerge: false })
+  assert.deepEqual(parsePullMode(config([["pull.ff", "only"]]), "main"), { mode: "ask", setting: "pull.ff", alwaysMerge: false })
+  assert.deepEqual(parsePullMode(config([["pull.ff", "false"]]), "main"), { mode: "merge", setting: "pull.ff", alwaysMerge: true })
+  assert.deepEqual(
+    parsePullMode(config([["pull.rebase", "false"], ["branch.Topic.rebase", "true"]]), "Topic"),
+    { mode: "rebase", setting: "branch.topic.rebase", alwaysMerge: false },
+  )
 })
 
 test("a unified diff becomes rows with line numbers", () => {

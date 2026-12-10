@@ -67,12 +67,10 @@ test("moving onto a file previews it with line numbers", async () => {
 /** The sidebar's rows, with the changes panel above the explorer blanked out. */
 function sidebar(app: Awaited<ReturnType<typeof start>>["app"]) {
   const rows = app.screen().map((line) => line.slice(0, 24).trimEnd())
-  if (rows[0]?.startsWith(" Changes")) {
-    // Up to and including the line between the panels.
-    const end = rows.findIndex((line) => line.startsWith("─"))
-    for (let row = 0; row <= end; row++) {
-      rows[row] = ""
-    }
+  // The changes panel, when there is one, ends at the line between it and the explorer.
+  const end = rows.findIndex((line) => line.startsWith("──"))
+  for (let row = 0; row <= end; row++) {
+    rows[row] = ""
   }
   return rows
 }
