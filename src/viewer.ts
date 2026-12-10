@@ -83,7 +83,7 @@ function buildStyles() {
     buttonHover: { bg: color.accent, fg: color.bright },
     buttonBlocked: { bg: color.open, fg: color.faint },
     choiceOn: { bg: color.focused, fg: color.bright },
-    syncing: { bg: color.sideBar, fg: color.muted, italic: true },
+    spinner: { bg: color.sideBar, fg: color.accent },
     confirm: { bg: color.overlay, fg: color.text },
     confirmTitle: { bg: color.overlay, fg: color.bright, bold: true },
     confirmHint: { bg: color.overlay, fg: color.muted },
@@ -414,6 +414,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     across = 0
   }
 
+  /** The spinner's frames, and how often it turns while git runs. */
+  const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+  const SPIN_MS = 80
+  let spinTimer: ReturnType<typeof setInterval> | undefined
+  /** Whether git itself is running. The spinner turns a little longer, until the new counts are in. */
+  let gitBusy = false
+  /** Which run the spinner belongs to, so an earlier run finishing doesn't stop a later one's. */
+  let syncRun = 0
+
   const SYNCING: Record<SyncAction, string> = {
     push: "Pushing…",
     "force-push": "Force pushing…",
@@ -430,7 +439,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
    * upstream publishes it instead.
    */
   function runSync(wanted: SyncAction) {
-    if (syncing) {
+    if (gitBusy && syncing) {
+      tell("Git is still working", `${SYNCING[syncing]} Try again when it's done.`, true)
       return
     }
     const on = branch
@@ -449,15 +459,30 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
     syncing = action
     notice.title = ""
+    // The app draws only on changes; while git runs, the spinner is one.
+    clearInterval(spinTimer)
+    spinTimer = setInterval(() => app.redraw(), SPIN_MS)
+    gitBusy = true
+    const run = ++syncRun
     const from = root
-    void sync(from, action, on).then((result) => {
+    const finish = () => {
+      if (run !== syncRun) {
+        return
+      }
+      clearInterval(spinTimer)
       syncing = ""
+      app.redraw()
+    }
+    void sync(from, action, on).then((result) => {
+      gitBusy = false
       if (closed || from !== root) {
+        finish()
         return
       }
       tell(result.title, result.detail, !result.ok)
+      // Keep the buttons as they were until git's new counts are in, so none flashes stale.
       refreshChanges()
-      app.redraw()
+      void changesRead.then(finish, finish)
     })
   }
 
@@ -1086,16 +1111,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
    */
   function drawChangesTitle(frame: Frame, title: Rect, on: Branch | null) {
     const end = title.x + title.columns - 1
-    const buttons = on && !on.detached && !syncing ? headingButtonsFor(on) : []
+    const buttons = on && !on.detached ? headingButtonsFor(on) : []
     let right = end
     headingButtons = []
     headingRow = title.y
-    if (syncing) {
-      const label = SYNCING[syncing]
-      right = end - widthOf(label)
-      text(frame, right, title.y, label, style.syncing)
-      right -= 1
-    }
     const name = on?.name ?? ""
     const width = (labels: string[]) => labels.reduce((sum, label) => sum + widthOf(label) + 3, 0)
     const full = buttons.map((button) => button.label)
@@ -1107,13 +1126,25 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       const columns = widthOf(label) + 2
       const x = right - columns
       const hover = frame.pointer.y === title.y && frame.pointer.x >= x && frame.pointer.x < x + columns
-      const look = button.blocked ? style.buttonBlocked : hover ? style.buttonHover : style.button
+      // While git runs, the buttons stay where they are, grey, and do nothing.
+      const look = button.blocked || syncing ? style.buttonBlocked : hover ? style.buttonHover : style.button
       text(frame, x, title.y, ` ${label} `, look)
       if (hover) {
-        hoverHint = button.hint
+        hoverHint = syncing ? `${SYNCING[syncing]} The buttons work again when it's done.` : button.hint
       }
-      headingButtons.push({ x, columns, run: button.run })
+      headingButtons.push({ x, columns, run: syncing ? () => {} : button.run })
       right = x - 1
+    }
+    // The spinner's cell, left of the buttons, is kept even when idle: nothing moves when git starts.
+    if (on) {
+      const spinX = right - 1
+      if (syncing) {
+        text(frame, spinX, title.y, SPINNER[Math.floor(Date.now() / SPIN_MS) % SPINNER.length] as string, style.spinner)
+        if (frame.pointer.y === title.y && frame.pointer.x === spinX) {
+          hoverHint = SYNCING[syncing]
+        }
+      }
+      right = spinX - 1
     }
     SyncButtons.Root(frame, { id: "sync-buttons", agent: "hidden" }, (root) => SyncButtons.Row(root, title, () => {}))
 
@@ -1914,6 +1945,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     close: () => {
       closed = true
       clearInterval(poll)
+      clearInterval(spinTimer)
       clearTimeout(noticeTimer)
       watcher.close()
       stopSettings()

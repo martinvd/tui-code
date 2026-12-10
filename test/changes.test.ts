@@ -214,7 +214,7 @@ test("a long branch name keeps its room in a narrow sidebar", async () => {
   const root = repo()
   git(root, "checkout", "-q", "-b", "a-rather-long-branch-name")
   const { app } = await start(root)
-  assert.match(sidebar(app)[0] ?? "", /^ a-rather-long-branch\S*…$/, sidebar(app).join("\n"))
+  assert.match(sidebar(app)[0] ?? "", /^ a-rather-long-bran\S*…$/, sidebar(app).join("\n"))
 })
 
 /** A bare repository with one commit on main, and two clones of it, `mine` and `theirs`. */
@@ -255,6 +255,26 @@ test("↑ pushes the commits the remote doesn't have", async () => {
   // The message goes with the next key.
   app.press("down")
   assert.doesNotMatch(app.screen().join("\n"), /Pushed/)
+})
+
+test("while git runs, a spinner turns left of the buttons, which stay where they are", async () => {
+  const { mine } = remote()
+  git(mine, "commit", "-q", "--allow-empty", "-m", "mine")
+  const { app } = await start(mine, 120)
+  const before = sidebar(app)[0] ?? ""
+  assert.match(before, / {2}↑1 Push$/)
+  const push = app.find(" ↑1 Push ")
+  assert.ok(push)
+  const idle = app.cell(push.x + 1, 0).fg
+  press(app, "↑1 Push")
+  const during = sidebar(app)[0] ?? ""
+  // Same place, same width: the spinner fills the cell that was blank, two left of the button.
+  assert.match(during, /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] {2}↑1 Push$/)
+  assert.equal(during.indexOf("↑1 Push"), before.indexOf("↑1 Push"))
+  // Greyed out while it runs.
+  assert.notEqual(app.cell(push.x + 1, 0).fg, idle)
+  await until(app, () => screenHas(app, "Pushed to origin/main"))
+  await until(app, () => !/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(sidebar(app)[0] ?? ""))
 })
 
 test("Fetch shows what's new on the remote, and ↓ pulls it", async () => {

@@ -57,6 +57,9 @@ what it does. Point at one and the status bar explains it in a sentence.
 | `↓2 Pull…`   | Both have commits, and git config doesn't say     | Asks whether to rebase or merge              |
 | `Publish`    | The branch has no upstream yet                    | Pushes it and sets the upstream              |
 
+While git runs, a spinner turns just left of the buttons, in a cell kept free for it, and the
+buttons stay where they are, grey, until it's done.
+
 Rebase or merge only matters when both sides have new commits, so that is the only time a button
 names one. The app reads `pull.rebase`, `pull.ff` and `branch.<name>.rebase` from your git config to
 know which. While the remote has commits you don't, `Push` is grey: git would refuse it, and a click
