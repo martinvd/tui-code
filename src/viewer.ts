@@ -25,7 +25,7 @@ import {
 } from "tui"
 import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
-import { type Change, type ChangeKind, type Diff, KIND_NAMES, readChanges, readDiff } from "./git.ts"
+import { type Branch, type Change, type ChangeKind, type Diff, KIND_NAMES, readChanges, readDiff } from "./git.ts"
 import { fuzzyFind } from "./fuzzy.ts"
 import {
   loadSettings,
@@ -172,6 +172,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   /** The changed files, or null outside a git repository and before git has answered. */
   let changes: Change[] | null = null
+  /** The branch the changes are measured from, while `changes` is set. */
+  let branch: Branch | null = null
   let changeHighlighted = ""
   /** Whether the viewer shows the open file's diff rather than the file. */
   let showDiff = false
@@ -192,7 +194,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
     reading = true
     const from = root
-    changesRead = readChanges(from).then((next) => {
+    changesRead = readChanges(from).then((status) => {
+      const next = status?.changes ?? null
       reading = false
       if (closed) {
         return
@@ -204,12 +207,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           return
         }
       }
-      const seen = next ? next.map((change) => `${change.kind}${change.staged ? "+" : " "}${change.path}`).join("\n") : "-"
+      const head = status ? `${status.branch.name} ${status.branch.ahead} ${status.branch.behind}\n` : ""
+      const seen = next ? head + next.map((change) => `${change.kind}${change.staged ? "+" : " "}${change.path}`).join("\n") : "-"
       const before = showDiff ? diffs.get(openPath) : undefined
       diffs.clear()
       let changed = seen !== changesSeen
       changesSeen = seen
       changes = next
+      branch = status?.branch ?? null
       if (next && !next.some((change) => change.path === changeHighlighted)) {
         changeHighlighted = next[0]?.path ?? ""
       }
@@ -421,6 +426,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
     changeHighlighted = changeHighlighted ? move(changeHighlighted) : ""
     changes = null
+    branch = null
     changesSeen = ""
     diffs.clear()
     scrollToTop = true
@@ -730,19 +736,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const most = Math.max(1, Math.floor(rect.rows * 0.4) - 1)
     const listRows = Math.min(Math.max(1, changes.length), most)
     const [top, rule, rest] = split(rect, "rows", [1 + listRows, 1, -1])
-    drawChanges(frame, top, changes)
+    drawChanges(frame, top, changes, branch)
     text(frame, rule.x, rule.y, "─".repeat(rule.columns), { bg: SIDEBAR, fg: LINE })
     drawExplorer(frame, rest)
   }
 
-  function drawChanges(frame: Frame, rect: Rect, list: Change[]) {
+  function drawChanges(frame: Frame, rect: Rect, list: Change[], on: Branch | null) {
     paint(frame, rect, style.sidebar)
     const [title, body] = split(rect, "rows", [1, -1])
-    text(frame, title.x + 1, title.y, "Changes", style.title)
-    if (list.length > 0) {
-      const count = String(list.length)
-      text(frame, title.x + title.columns - widthOf(count) - 1, title.y, count, style.titlePath)
-    }
+    drawChangesTitle(frame, title, list.length, on)
     Listbox.Root(
       frame,
       {
@@ -804,6 +806,39 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         }
       },
     )
+  }
+
+  /**
+   * The panel's heading says what the changes are measured from: "Changes on main ↑2 ↓1", or
+   * "Changes at 1a2b3c4" with no branch. The count goes at the right. Where the sidebar is narrow,
+   * the branch keeps its room and "Changes on" goes first.
+   */
+  function drawChangesTitle(frame: Frame, title: Rect, count: number, on: Branch | null) {
+    const end = title.x + title.columns - 1
+    let right = end
+    if (count > 0) {
+      const label = String(count)
+      right = end - widthOf(label)
+      text(frame, right, title.y, label, style.titlePath)
+      right -= 1
+    }
+    const sync = on ? [on.ahead ? `↑${on.ahead}` : "", on.behind ? `↓${on.behind}` : ""].filter(Boolean).join(" ") : ""
+    const lead = on ? (on.detached ? "Changes at " : "Changes on ") : "Changes"
+    const name = on?.name ?? ""
+    const room = right - (title.x + 1)
+    const syncWidth = sync ? widthOf(sync) + 1 : 0
+    // Drop the words before the branch, then the ahead and behind counts, before cutting the name.
+    const showLead = !name || widthOf(lead) + widthOf(name) + syncWidth <= room
+    const showSync = sync !== "" && (showLead ? widthOf(lead) : 0) + Math.min(widthOf(name), 8) + syncWidth <= room
+    let x = title.x + 1
+    if (showLead) {
+      x = text(frame, x, title.y, lead, name ? style.titlePath : style.title)
+    }
+    const nameRoom = right - x - (showSync ? syncWidth : 0)
+    x = text(frame, x, title.y, truncate(name, Math.max(0, nameRoom)), style.title)
+    if (showSync) {
+      text(frame, x + 1, title.y, sync, style.titlePath)
+    }
   }
 
   // ---------------------------------------------------------------------------------------------

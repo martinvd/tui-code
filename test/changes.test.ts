@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { createTestApp } from "tui"
-import { parseDiff, parseStatus } from "../src/git.ts"
+import { parseBranch, parseDiff, parseStatus } from "../src/git.ts"
 import { createViewer, theme } from "../src/viewer.ts"
 
 const viewers: { close: () => void }[] = []
@@ -25,7 +25,7 @@ function repo() {
   mkdirSync(join(root, "sub"))
   writeFileSync(join(root, "a.txt"), "one\ntwo\nthree\n")
   writeFileSync(join(root, "sub", "gone.txt"), "bye\n")
-  git(root, "init", "-q")
+  git(root, "init", "-q", "-b", "main")
   git(root, "add", ".")
   git(root, "commit", "-q", "-m", "first")
   writeFileSync(join(root, "a.txt"), "one\n2\nthree\n")
@@ -60,9 +60,7 @@ function sidebar(app: Awaited<ReturnType<typeof start>>["app"]) {
 test("the changes panel lists changed, added and deleted files above the explorer", async () => {
   const { app } = await start(repo())
   const rows = sidebar(app)
-  const title = rows.findIndex((row) => row.startsWith(" Changes"))
-  assert.equal(title, 0, rows.join("\n"))
-  assert.ok(rows[0]?.endsWith("3"))
+  assert.match(rows[0] ?? "", /^ Changes on main +3$/, rows.join("\n"))
   assert.match(rows[1] ?? "", /^ {2}a\.txt +M$/)
   assert.match(rows[2] ?? "", /^ {2}new\.txt +U$/)
   assert.match(rows[3] ?? "", /^ {2}gone\.txt sub +D$/)
@@ -145,12 +143,60 @@ test("a folder outside a git repository has no changes panel", async () => {
 })
 
 test("status paths are made relative to the folder shown, renames keep where they came from", () => {
-  const changes = parseStatus("R  src/new.ts\0src/old.ts\0 M src/a.ts\0?? src/n/x.ts\0", "src/")
+  const { branch, changes } = parseStatus(
+    "## main...origin/main\0R  src/new.ts\0src/old.ts\0 M src/a.ts\0?? src/n/x.ts\0",
+    "src/",
+  )
+  assert.deepEqual(branch, { name: "main", detached: false, ahead: 0, behind: 0 })
   assert.deepEqual(changes, [
     { path: "a.ts", from: "", kind: "M", staged: false },
     { path: "n/x.ts", from: "", kind: "U", staged: false },
     { path: "new.ts", from: "old.ts", kind: "R", staged: true },
   ])
+})
+
+test("the branch line gives the name, commits ahead and behind, or no branch", () => {
+  assert.deepEqual(parseBranch("## feature/x...origin/feature/x [ahead 2, behind 1]"), {
+    name: "feature/x",
+    detached: false,
+    ahead: 2,
+    behind: 1,
+  })
+  assert.deepEqual(parseBranch("## main...origin/main [gone]"), { name: "main", detached: false, ahead: 0, behind: 0 })
+  assert.deepEqual(parseBranch("## No commits yet on trunk"), { name: "trunk", detached: false, ahead: 0, behind: 0 })
+  assert.deepEqual(parseBranch("## HEAD (no branch)"), { name: "", detached: true, ahead: 0, behind: 0 })
+})
+
+test("the heading follows a checkout, shows a commit with no branch, and how far ahead it is", async () => {
+  const root = repo()
+  const { app, viewer } = await start(root, 120)
+  const heading = () => sidebar(app)[0] ?? ""
+  const wait = async (ok: () => boolean) => {
+    for (let i = 0; i < 100 && !ok(); i++) {
+      await new Promise((done) => setTimeout(done, 50))
+      app.settle()
+    }
+    assert.ok(ok(), heading())
+  }
+  git(root, "checkout", "-q", "-b", "topic")
+  await wait(() => /^ Changes on topic +3$/.test(heading()))
+  git(root, "checkout", "-q", "--detach")
+  await wait(() => /^ Changes at [0-9a-f]{7,} +3$/.test(heading()))
+
+  // A clone one commit ahead of where it came from.
+  const clone = mkdtempSync(join(tmpdir(), "tui-code-clone-"))
+  git(clone, "clone", "-q", root, ".")
+  git(clone, "commit", "-q", "--allow-empty", "-m", "ahead")
+  viewer.close()
+  const other = await start(clone, 120)
+  assert.match(sidebar(other.app)[0] ?? "", /^ Changes on topic ↑1 *$|^ Changes on main ↑1 *$/)
+})
+
+test("a long branch name keeps its room in a narrow sidebar", async () => {
+  const root = repo()
+  git(root, "checkout", "-q", "-b", "a-rather-long-branch-name")
+  const { app } = await start(root)
+  assert.match(sidebar(app)[0] ?? "", /^ a-rather-long-bran\S*… 3$/, sidebar(app).join("\n"))
 })
 
 test("a unified diff becomes rows with line numbers", () => {

@@ -36,7 +36,9 @@ $ npm test
 
 When the folder is in a git repository, the changes panel above the explorer lists every file
 changed since the last commit, staged or not, with a letter for what happened to it: `M` modified,
-`A` added, `D` deleted, `R` renamed, `U` untracked, `C` a conflict. Click one, or move to it, to see
+`A` added, `D` deleted, `R` renamed, `U` untracked, `C` a conflict. Its heading names the branch,
+such as `Changes on main ↑2 ↓1`, where the arrows count the commits the branch has that its
+upstream doesn't, and the other way round. With no branch checked out it shows the commit instead. Click one, or move to it, to see
 its diff: removed lines on red with their old line numbers, added lines on green with their new
 ones. Only the folder on screen and what is under it is listed. The app asks git for the changes
 when a watched folder changes and every 2 seconds, so edits elsewhere and commits show up too.

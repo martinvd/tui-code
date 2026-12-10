@@ -13,6 +13,22 @@ export interface Change {
   staged: boolean
 }
 
+/** Where the working copy is: on a branch, or at a commit with no branch. */
+export interface Branch {
+  /** The branch's name, or the commit's short hash when `detached`. */
+  name: string
+  detached: boolean
+  /** Commits on the branch that its upstream doesn't have, and the other way round. */
+  ahead: number
+  behind: number
+}
+
+/** The changes under a folder, and the branch they are measured from. */
+export interface Status {
+  branch: Branch
+  changes: Change[]
+}
+
 export const KIND_NAMES: Record<ChangeKind, string> = {
   M: "Modified",
   A: "Added",
@@ -57,13 +73,48 @@ function kindOf(x: string, y: string): ChangeKind {
   return "M"
 }
 
-/** Reads `git status --porcelain -z`: entries end in NUL, and a rename carries its old path next. */
-export function parseStatus(output: string, prefix: string): Change[] {
+/**
+ * Reads the branch line `git status -b` puts first, such as `## main...origin/main [ahead 2]`,
+ * `## No commits yet on main` or `## HEAD (no branch)`.
+ */
+export function parseBranch(line: string): Branch {
+  const branch: Branch = { name: "", detached: false, ahead: 0, behind: 0 }
+  let head = line.slice(3)
+  if (head.startsWith("No commits yet on ")) {
+    branch.name = head.slice("No commits yet on ".length)
+    return branch
+  }
+  if (head === "HEAD (no branch)") {
+    branch.detached = true
+    return branch
+  }
+  const counts = /\[(.*)\]$/.exec(head)
+  if (counts) {
+    head = head.slice(0, counts.index).trimEnd()
+    branch.ahead = Number(/ahead (\d+)/.exec(counts[1] as string)?.[1] ?? 0)
+    branch.behind = Number(/behind (\d+)/.exec(counts[1] as string)?.[1] ?? 0)
+  }
+  // A branch name can't contain "..", so this is where the upstream starts.
+  const dots = head.indexOf("...")
+  branch.name = dots >= 0 ? head.slice(0, dots) : head
+  return branch
+}
+
+/**
+ * Reads `git status --porcelain -z -b`: the branch line, then entries that end in NUL, a rename
+ * carrying its old path next.
+ */
+export function parseStatus(output: string, prefix: string): Status {
   const changes: Change[] = []
+  let branch: Branch = { name: "", detached: false, ahead: 0, behind: 0 }
   const parts = output.split("\0")
   const local = (path: string) => (path.startsWith(prefix) ? path.slice(prefix.length) : path)
   for (let index = 0; index < parts.length; index++) {
     const entry = parts[index] as string
+    if (entry.startsWith("## ")) {
+      branch = parseBranch(entry)
+      continue
+    }
     if (entry.length < 4) {
       continue
     }
@@ -81,24 +132,30 @@ export function parseStatus(output: string, prefix: string): Change[] {
     }
     changes.push({ path: local(path), from, kind: kindOf(x, y), staged: x !== " " && x !== "?" })
   }
-  return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return { branch, changes }
 }
 
 /**
- * The changed files under `root`, staged or not, untracked ones included. Resolves to null when
- * `root` isn't inside a git repository.
+ * The changed files under `root`, staged or not, untracked ones included, and the branch. Resolves
+ * to null when `root` isn't inside a git repository.
  */
-export async function readChanges(root: string): Promise<Change[] | null> {
+export async function readChanges(root: string): Promise<Status | null> {
   const where = await run(root, ["rev-parse", "--show-prefix"])
   if (where.code !== 0) {
     return null
   }
   const prefix = where.out.trim()
-  const status = await run(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."])
+  const status = await run(root, ["status", "--porcelain=v1", "-z", "-b", "--untracked-files=all", "--", "."])
   if (status.code !== 0) {
     return null
   }
-  return parseStatus(status.out, prefix)
+  const parsed = parseStatus(status.out, prefix)
+  if (parsed.branch.detached) {
+    const commit = await run(root, ["rev-parse", "--short", "HEAD"])
+    parsed.branch.name = commit.code === 0 ? commit.out.trim() : "HEAD"
+  }
+  return parsed
 }
 
 export type DiffRowKind = "hunk" | "add" | "del" | "same" | "note"
