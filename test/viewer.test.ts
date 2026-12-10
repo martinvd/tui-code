@@ -37,6 +37,7 @@ async function start(columns = 100, rows = 24, root = resolve(import.meta.dirnam
     },
   })
   await viewer.indexed()
+  await viewer.changesRead()
   app.settle()
   return { app, viewer, quitted: () => quit }
 }
@@ -63,10 +64,23 @@ test("moving onto a file previews it with line numbers", async () => {
   assert.match(screen, /Ln 1\//)
 })
 
+/** The sidebar's rows, with the changes panel above the explorer blanked out. */
+function sidebar(app: Awaited<ReturnType<typeof start>>["app"]) {
+  const rows = app.screen().map((line) => line.slice(0, 24).trimEnd())
+  if (rows[0]?.startsWith(" Changes")) {
+    // Up to and including the line between the panels.
+    const end = rows.findIndex((line) => line.startsWith("─"))
+    for (let row = 0; row <= end; row++) {
+      rows[row] = ""
+    }
+  }
+  return rows
+}
+
 /** Moves the tree's highlight onto the row whose text includes `label`. */
 function highlight(app: Awaited<ReturnType<typeof start>>["app"], label: string) {
   for (let i = 0; i < 40; i++) {
-    const row = app.screen().findIndex((line) => line.slice(0, 24).includes(label))
+    const row = sidebar(app).findIndex((line) => line.includes(label))
     if (row >= 0 && app.cell(3, row).bg === "#04395e") {
       return
     }
@@ -164,7 +178,7 @@ function fixture() {
 }
 
 function explorer(app: Awaited<ReturnType<typeof start>>["app"]) {
-  return app.screen().map((line) => line.slice(0, 24).trimEnd())
+  return sidebar(app)
 }
 
 test("Backspace goes up a folder and keeps your place", async () => {
@@ -302,6 +316,8 @@ test("files and folders git ignores are dimmed, and follow .gitignore edits", as
     return app.cell(explorer(app)[row]?.indexOf(label) ?? 0, row).fg
   }
   assert.equal(color("debug.log"), "#6e6e6e")
+  // The focused row is drawn bright, ignored or not: move off the first row before reading it.
+  highlight(app, ".gitignore")
   assert.equal(color("sub"), "#6e6e6e")
   assert.equal(color("a.txt"), "#cccccc")
   highlight(app, "▸ sub")

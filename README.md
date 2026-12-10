@@ -1,6 +1,7 @@
 # tui-code
 
-A terminal repo viewer. It shows a file explorer on the left and the open file on the right.
+A terminal repo viewer. It shows the changed files and a file explorer on the left, and the open
+file or a change's diff on the right.
 
 ```console
 $ npm run dev                 # view the current folder
@@ -16,8 +17,13 @@ $ npm test
 | Anywhere | `Ctrl+P` then `>`                          | Run a command, such as Open Settings                          |
 | Anywhere | `[` `]`                                    | Open the previous or next file in the explorer                |
 | Anywhere | `Ctrl+,`                                   | Open the settings file, in terminals that send it             |
-| Anywhere | `Tab`                                      | Switch between the explorer and the file                      |
+| Anywhere | `Ctrl+P` then `>changes`                   | Go to the changes and show the first one's diff               |
+| Anywhere | `Tab`                                      | Move between the changes, the explorer and the file           |
 | Anywhere | `q`                                        | Quit                                                          |
+| Changes  | `↑` `↓`                                    | Move the highlight and show each file's diff                  |
+| Changes  | `Enter`                                    | Show the diff and focus it                                    |
+| Diff     | `[` `]`                                    | Show the previous or next change's diff                       |
+| Diff     | `Esc`                                      | Go back to the changes                                        |
 | Explorer | `↑` `↓`                                    | Move the highlight and preview each file you pass             |
 | Explorer | `→` `←`                                    | Expand or collapse a folder                                   |
 | Explorer | `Enter`                                    | Open a folder, or open a file and focus it                    |
@@ -27,6 +33,13 @@ $ npm test
 | File     | `Ctrl+D` `Ctrl+U`                          | Scroll half a page down or up                                 |
 | File     | `←` `→`                                    | Pan sideways. Hold `Shift` to pan further                     |
 | File     | `Esc`                                      | Go back to the explorer                                       |
+
+When the folder is in a git repository, the changes panel above the explorer lists every file
+changed since the last commit, staged or not, with a letter for what happened to it: `M` modified,
+`A` added, `D` deleted, `R` renamed, `U` untracked, `C` a conflict. Click one, or move to it, to see
+its diff: removed lines on red with their old line numbers, added lines on green with their new
+ones. Only the folder on screen and what is under it is listed. The app asks git for the changes
+when a watched folder changes and every 2 seconds, so edits elsewhere and commits show up too.
 
 When you go up a folder, the folder you came from stays open and highlighted, so `.` returns to
 it. The open file stays open. Quick open searches the folder on screen.

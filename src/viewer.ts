@@ -8,6 +8,7 @@ import {
   type Frame,
   Input,
   type Key,
+  Listbox,
   matchesShortcut,
   mergeStyles,
   paint,
@@ -24,6 +25,7 @@ import {
 } from "tui"
 import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
+import { type Change, type ChangeKind, type Diff, KIND_NAMES, readChanges, readDiff } from "./git.ts"
 import { fuzzyFind } from "./fuzzy.ts"
 import {
   loadSettings,
@@ -52,6 +54,15 @@ const ROW_RESTING = "#37373d"
 const ROW_OPEN = "#2a2d2e"
 const IGNORED = "#6e6e6e"
 const WARNING = "#cca700"
+const ADDED_BG = "#1f3326"
+const REMOVED_BG = "#3d2023"
+const HUNK_BG = "#1b2733"
+const ADDED_SIGN = "#81b88b"
+const REMOVED_SIGN = "#e06c75"
+
+
+/** How often the changes panel asks git again, for edits in folders that aren't watched and commits. */
+const CHANGES_POLL_MS = 2000
 
 // Without this, scriptc types each entry by its own fields and copies it into StyleInput (warning SC6001).
 function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Name, StyleInput> {
@@ -73,8 +84,20 @@ const style = styles({
   statusKey: { bg: SIDEBAR, fg: TEXT },
   accent: { bg: SIDEBAR, fg: ACCENT },
   rule: { bg: EDITOR, fg: LINE },
+  diffTag: { bg: EDITOR, fg: ACCENT },
+  hunk: { bg: HUNK_BG, fg: MUTED },
   ignored: { fg: IGNORED },
 })
+
+/** The color of each kind of change's letter in the changes panel. */
+const KIND_STYLES: Record<ChangeKind, StyleInput> = {
+  M: { fg: "#e2c08d", bold: true },
+  A: { fg: "#81b88b", bold: true },
+  D: { fg: "#e06c75", bold: true },
+  R: { fg: "#73c991", bold: true },
+  U: { fg: "#73c991", bold: true },
+  C: { fg: "#e4676b", bold: true },
+}
 
 export const theme: Theme = {
   ...defaultTheme,
@@ -126,7 +149,8 @@ export interface Host {
 }
 
 /**
- * A repo viewer for the folder at `root`: an explorer on the left, the open file on the right.
+ * A repo viewer for the folder at `root`: the changed files and an explorer on the left, the open
+ * file or a change's diff on the right.
  * Pass `view` and `keys` to `runApp`, then `attach` the app it returns.
  */
 export function createViewer(start: string, quit: () => void, warnings: readonly string[] = []) {
@@ -145,6 +169,81 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   let across = 0
   /** The viewer's last height, for half-page jumps. */
   let viewRows = 1
+
+  /** The changed files, or null outside a git repository and before git has answered. */
+  let changes: Change[] | null = null
+  let changeHighlighted = ""
+  /** Whether the viewer shows the open file's diff rather than the file. */
+  let showDiff = false
+  /** Diffs read since git last reported the changes. */
+  const diffs = new Map<string, Diff>()
+  /** The changes as git last reported them, to tell whether anything changed. */
+  let changesSeen = ""
+  let reading = false
+  let readAgain = false
+  let closed = false
+  let changesRead: Promise<void> = Promise.resolve()
+
+  /** Asks git for the changed files, and redraws when they or the shown diff are different. */
+  function refreshChanges() {
+    if (reading) {
+      readAgain = true
+      return
+    }
+    reading = true
+    const from = root
+    changesRead = readChanges(from).then((next) => {
+      reading = false
+      if (closed) {
+        return
+      }
+      if (readAgain || from !== root) {
+        readAgain = false
+        refreshChanges()
+        if (from !== root) {
+          return
+        }
+      }
+      const seen = next ? next.map((change) => `${change.kind}${change.staged ? "+" : " "}${change.path}`).join("\n") : "-"
+      const before = showDiff ? diffs.get(openPath) : undefined
+      diffs.clear()
+      let changed = seen !== changesSeen
+      changesSeen = seen
+      changes = next
+      if (next && !next.some((change) => change.path === changeHighlighted)) {
+        changeHighlighted = next[0]?.path ?? ""
+      }
+      if (showDiff && !changed) {
+        const after = diffFor(openPath)
+        changed = !before || !after || before.rows.length !== after.rows.length || before.rows.some((row, index) => row.text !== after.rows[index]?.text)
+      }
+      if (changed) {
+        app.redraw()
+      }
+    })
+  }
+
+  /** The diff of a changed file, or null when the file has no changes. */
+  function diffFor(path: string): Diff | null {
+    const change = changes?.find((each) => each.path === path)
+    if (!change) {
+      return null
+    }
+    let diff = diffs.get(path)
+    if (!diff) {
+      diff = readDiff(root, change)
+      diffs.set(path, diff)
+    }
+    return diff
+  }
+
+  /** Where the viewer's scroll position is kept: a file and its diff each have their own. */
+  function scrollKey() {
+    return showDiff ? `diff ${openPath}` : openPath
+  }
+
+  refreshChanges()
+  const poll = setInterval(refreshChanges, CHANGES_POLL_MS)
 
   const quick = {
     open: false,
@@ -206,6 +305,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     if (changed || reopen) {
       app.redraw()
     }
+    refreshChanges()
   }
 
   const watcher = watchFolders(foldersChanged)
@@ -226,11 +326,35 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   })
 
   function open(path: string) {
-    if (path === openPath) {
+    if (path === openPath && !showDiff) {
       return
     }
     openPath = path
+    showDiff = false
     across = 0
+  }
+
+  /** Shows what changed in a file since the last commit. */
+  function openDiff(path: string) {
+    changeHighlighted = path
+    if (path === openPath && showDiff) {
+      return
+    }
+    openPath = path
+    showDiff = true
+    across = 0
+  }
+
+  /** Moves to the changes panel. Returns the part to focus next. */
+  function showChanges() {
+    if (!changes || changes.length === 0) {
+      return openPath ? "viewer" : "files"
+    }
+    if (!changes.some((change) => change.path === changeHighlighted)) {
+      changeHighlighted = changes[0]?.path ?? ""
+    }
+    openDiff(changeHighlighted)
+    return "changes"
   }
 
   /**
@@ -293,10 +417,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const scrolled = [...offsets]
     offsets.clear()
     for (const [path, offset] of scrolled) {
-      offsets.set(move(path), offset)
+      offsets.set(path.startsWith("diff ") ? `diff ${move(path.slice(5))}` : move(path), offset)
     }
+    changeHighlighted = changeHighlighted ? move(changeHighlighted) : ""
+    changes = null
+    changesSeen = ""
+    diffs.clear()
     scrollToTop = true
     indexed = index()
+    refreshChanges()
   }
 
   function goUp() {
@@ -386,22 +515,30 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   }
 
   function step(direction: 1 | -1) {
-    if (visibleFiles.length === 0) {
+    const diffing = showDiff || app.focused().startsWith("changes")
+    const list = diffing ? (changes ?? []).map((change) => change.path) : visibleFiles
+    if (list.length === 0) {
       return
     }
-    const at = visibleFiles.indexOf(openPath || highlighted)
+    const at = list.indexOf(diffing ? changeHighlighted : openPath || highlighted)
     const next =
-      at < 0
-        ? visibleFiles[direction > 0 ? 0 : visibleFiles.length - 1]
-        : visibleFiles[(at + direction + visibleFiles.length) % visibleFiles.length]
-    if (next) {
+      at < 0 ? list[direction > 0 ? 0 : list.length - 1] : list[(at + direction + list.length) % list.length]
+    if (!next) {
+      return
+    }
+    if (diffing) {
+      openDiff(next)
+    } else {
       highlighted = next
       open(next)
     }
   }
 
   /** What quick open runs when its query starts with `>`. Each returns the part to focus next. */
-  const commands = new Map<string, () => string>([["Open Settings", openSettings]])
+  const commands = new Map<string, () => string>([
+    ["Open Settings", openSettings],
+    ["Show Changes", showChanges],
+  ])
 
   /** Quick open's query starts with `>` for commands; without it, it searches files. */
   function inCommands(query: string) {
@@ -581,6 +718,95 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   })
 
   // ---------------------------------------------------------------------------------------------
+  // Changes: the files changed since the last commit, above the explorer.
+
+  /** The sidebar: the changes on top when the folder is in a git repository, the explorer below. */
+  function drawSidebar(frame: Frame, rect: Rect) {
+    if (!changes) {
+      drawExplorer(frame, rect)
+      return
+    }
+    // The list takes up to two fifths of the sidebar; past that it scrolls.
+    const most = Math.max(1, Math.floor(rect.rows * 0.4) - 1)
+    const listRows = Math.min(Math.max(1, changes.length), most)
+    const [top, rule, rest] = split(rect, "rows", [1 + listRows, 1, -1])
+    drawChanges(frame, top, changes)
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), { bg: SIDEBAR, fg: LINE })
+    drawExplorer(frame, rest)
+  }
+
+  function drawChanges(frame: Frame, rect: Rect, list: Change[]) {
+    paint(frame, rect, style.sidebar)
+    const [title, body] = split(rect, "rows", [1, -1])
+    text(frame, title.x + 1, title.y, "Changes", style.title)
+    if (list.length > 0) {
+      const count = String(list.length)
+      text(frame, title.x + title.columns - widthOf(count) - 1, title.y, count, style.titlePath)
+    }
+    Listbox.Root(
+      frame,
+      {
+        id: "changes",
+        label: "Changes",
+        items: list.map((change) => ({ value: change.path, label: change.path })),
+        highlighted: changeHighlighted,
+        tabIndex: 1,
+        typeahead: false,
+        spaceSelects: false,
+        loop: false,
+        style: style.sidebar,
+        onHighlight: (value) => {
+          // Moving through the changes previews each diff, as the explorer previews each file.
+          openDiff(value)
+        },
+        onValueChange: (value, details) => {
+          details.cancel()
+          openDiff(value)
+          if (details.source === "keyboard") {
+            app.focus("viewer")
+          }
+        },
+      },
+      (listbox) => {
+        Listbox.Content(listbox, body)
+        if (list.length === 0) {
+          text(frame, body.x + 2, body.y, truncate("No changes", body.columns - 2), mergeStyles(style.sidebar, { fg: MUTED, italic: true }))
+          return
+        }
+        const focused = app.focused().startsWith("changes")
+        const offset = listbox.state.offset
+        for (let index = 0; index < body.rows && offset + index < list.length; index++) {
+          const change = list[offset + index] as Change
+          const y = body.y + index
+          const current = change.path === changeHighlighted
+          const opened = showDiff && change.path === openPath
+          const bg = current ? (focused ? ROW_FOCUSED : ROW_RESTING) : opened ? ROW_OPEN : SIDEBAR
+          const active = current && focused
+          const ground: StyleInput = { bg, fg: active ? BRIGHT : TEXT }
+          paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
+          // The letter at the right edge, the name, then its folder in grey in what room is left.
+          const letterX = body.x + body.columns - 2
+          text(frame, letterX, y, change.kind, mergeStyles(ground, KIND_STYLES[change.kind]))
+          const slash = change.path.lastIndexOf("/")
+          const name = change.path.slice(slash + 1)
+          const folder = slash >= 0 ? change.path.slice(0, slash) : ""
+          const nameStyle = mergeStyles(ground, {
+            fg: change.kind === "D" ? MUTED : active ? BRIGHT : TEXT,
+            strikethrough: change.kind === "D",
+            bold: opened,
+          })
+          const end = letterX - 1
+          const x = text(frame, body.x + 2, y, truncate(name, Math.max(0, end - body.x - 2)), nameStyle)
+          const room = end - (x + 1)
+          if (folder && room > 3) {
+            text(frame, x + 1, y, truncateStart(folder, room), mergeStyles(ground, { fg: active ? TEXT : FAINT }))
+          }
+        }
+      },
+    )
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Explorer
 
   function drawExplorer(frame: Frame, rect: Rect) {
@@ -601,7 +827,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         expanded,
         highlighted,
         autoFocus: true,
-        tabIndex: 1,
+        tabIndex: 2,
         typeahead: false,
         spaceSelects: false,
         style: style.sidebar,
@@ -678,7 +904,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             ? focused
               ? ROW_FOCUSED
               : ROW_RESTING
-            : row.value === openPath
+            : row.value === openPath && !showDiff
               ? ROW_OPEN
               : SIDEBAR
           const active = current && focused
@@ -693,7 +919,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           }
           const name = truncate(row.label, Math.max(0, body.columns - indent - 3))
           const opened: StyleInput = dim ? { bold: true } : { fg: BRIGHT, bold: true }
-          const nameStyle = row.value === openPath ? mergeStyles(ground, opened) : ground
+          const nameStyle = row.value === openPath && !showDiff ? mergeStyles(ground, opened) : ground
           text(frame, body.x + indent + 2, y, name, nameStyle)
         }
       },
@@ -707,6 +933,11 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     paint(frame, rect, style.editor)
     const [header, rule, body] = split(rect, "rows", [1, 1, -1])
     text(frame, rule.x, rule.y, "─".repeat(rule.columns), style.rule)
+
+    if (showDiff) {
+      drawDiff(frame, header, body)
+      return
+    }
 
     const doc: Doc | null = openPath ? openDoc(root, openPath) : null
 
@@ -730,7 +961,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         label: doc ? `File ${openPath}` : "File",
         total: lines.length,
         offset: offsets.get(openPath) ?? 0,
-        tabIndex: 2,
+        tabIndex: 3,
         style: style.editor,
         onOffsetChange: (offset) => {
           offsets.set(openPath, offset)
@@ -770,6 +1001,95 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     )
   }
 
+  /** The open file's diff: old and new line numbers, then each line on green, red or the page. */
+  function drawDiff(frame: Frame, header: Rect, body: Rect) {
+    const change = changes?.find((each) => each.path === openPath)
+    const diff = diffFor(openPath)
+    const slash = openPath.lastIndexOf("/")
+    const name = openPath.slice(slash + 1)
+    let x = text(frame, header.x + 2, header.y, truncate(name, header.columns - 4), style.tab)
+    const kind = change ? KIND_NAMES[change.kind] : "No changes"
+    x = text(frame, x + 2, header.y, truncate(kind, Math.max(0, header.x + header.columns - x - 4)), style.diffTag)
+    const where = change?.from ? `${change.from} → ${openPath}` : slash > 0 ? openPath.slice(0, slash) : ""
+    const room = header.x + header.columns - (x + 3)
+    if (where && room > 3) {
+      text(frame, x + 2, header.y, truncateStart(shortPath(where), room), style.tabPath)
+    }
+
+    const rows = diff?.rows ?? []
+    const key = scrollKey()
+    ScrollArea.Root(
+      frame,
+      {
+        id: "viewer",
+        label: `Diff ${openPath}`,
+        total: rows.length,
+        offset: offsets.get(key) ?? 0,
+        tabIndex: 3,
+        style: style.editor,
+        onOffsetChange: (offset) => {
+          offsets.set(key, offset)
+        },
+      },
+      (area) =>
+        ScrollArea.Viewport(area, body, (viewport) => {
+          const { x, y, rows: height, columns } = viewport.rect
+          viewRows = height
+          if (rows.length === 0) {
+            const notice = diff ? "Nothing to show: only the file's mode changed." : "This file has no changes since the last commit."
+            text(frame, x + 2, y + 1, truncate(notice, columns - 2), style.notice)
+            return
+          }
+          let last = 0
+          for (const row of rows) {
+            last = Math.max(last, row.old, row.new)
+          }
+          const digits = Math.max(3, String(last).length)
+          const oldX = x + 1
+          const newX = oldX + digits + 1
+          const signX = newX + digits + 1
+          const textX = signX + 2
+          const textRoom = Math.max(0, x + columns - textX - 1)
+          const offset = viewport.api.offset()
+          for (let index = 0; index < height && offset + index < rows.length; index++) {
+            const row = rows[offset + index] as (typeof rows)[number]
+            const lineY = y + index
+            const line: Rect = { x, y: lineY, columns, rows: 1 }
+            if (row.kind === "hunk") {
+              paint(frame, line, style.hunk)
+              const label = row.text ? `⋯ ${row.text}` : "⋯"
+              text(frame, oldX, lineY, truncate(label, columns - 2), style.hunk)
+              continue
+            }
+            if (row.kind === "note") {
+              text(frame, textX, lineY, truncate(row.text, textRoom), style.notice)
+              continue
+            }
+            const bg = row.kind === "add" ? ADDED_BG : row.kind === "del" ? REMOVED_BG : EDITOR
+            const ground: StyleInput = { bg, fg: TEXT }
+            paint(frame, line, ground)
+            const numbers = mergeStyles(ground, { fg: FAINT })
+            if (row.old) {
+              const number = String(row.old)
+              text(frame, oldX + digits - number.length, lineY, number, numbers)
+            }
+            if (row.new) {
+              const number = String(row.new)
+              text(frame, newX + digits - number.length, lineY, number, numbers)
+            }
+            if (row.kind !== "same") {
+              const sign = row.kind === "add" ? "+" : "-"
+              text(frame, signX, lineY, sign, mergeStyles(ground, { fg: row.kind === "add" ? ADDED_SIGN : REMOVED_SIGN }))
+            }
+            const shown = visibleSlice(row.text, across, textRoom)
+            if (shown) {
+              text(frame, textX, lineY, shown, ground, viewport.rect)
+            }
+          }
+        }),
+    )
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Status bar
 
@@ -779,17 +1099,26 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       text(frame, rect.x + 1, rect.y, truncate(warning, rect.columns - 2), style.warning)
       return
     }
-    const inViewer = app.focused().startsWith("viewer")
+    const focused = app.focused()
+    const inViewer = focused.startsWith("viewer")
     const hints: [string, string][] = inViewer
       ? [
           ["↑↓ PgUp PgDn", "scroll"],
           ["←→", "pan"],
-          ["[ ]", "prev/next file"],
-          ["Esc", "explorer"],
+          ["[ ]", showDiff ? "prev/next change" : "prev/next file"],
+          ["Esc", showDiff ? "changes" : "explorer"],
           ["Ctrl+P", "open"],
           ["q", "quit"],
         ]
-      : [
+      : focused.startsWith("changes")
+        ? [
+            ["↑↓", "move"],
+            ["Enter", "open diff"],
+            ["Tab", "explorer"],
+            ["Ctrl+P", "open"],
+            ["q", "quit"],
+          ]
+        : [
           ["↑↓", "move"],
           ["→←", "expand"],
           ["Enter", "open"],
@@ -807,7 +1136,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       x = text(frame, x, rect.y, keys, style.statusKey)
       x = text(frame, x + 1, rect.y, what, style.status) + 3
     }
-    if (openPath) {
+    if (openPath && showDiff) {
+      const diff = diffFor(openPath)
+      const offset = offsets.get(scrollKey()) ?? 0
+      const info = diff
+        ? `+${diff.added} −${diff.removed} · Ln ${Math.min(offset + 1, diff.rows.length)}/${diff.rows.length}${across ? ` · Col ${across + 1}` : ""}`
+        : "No changes"
+      text(frame, rect.x + rect.columns - widthOf(info) - 1, rect.y, info, style.status)
+    } else if (openPath) {
       const doc = openDoc(root, openPath)
       const offset = offsets.get(openPath) ?? 0
       const info = doc.notice
@@ -934,7 +1270,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     paint(frame, frame.rect, style.editor)
     const [main, status] = split(frame.rect, "rows", [-1, 1])
     const [explorer, divider, viewer] = split(main, "columns", [sideBarWidth(main.columns), 1, -1])
-    drawExplorer(frame, explorer)
+    drawSidebar(frame, explorer)
     for (let y = divider.y; y < divider.y + divider.rows; y++) {
       text(frame, divider.x, y, "│", { bg: SIDEBAR, fg: drag.on ? ACCENT : LINE })
     }
@@ -989,14 +1325,20 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const inViewer = app.focused().startsWith("viewer")
     if (inViewer) {
       if (key.name === "escape") {
+        if (showDiff && changes?.some((change) => change.path === openPath)) {
+          changeHighlighted = openPath
+          app.focus("changes")
+          return true
+        }
         if (openPath && files.node(openPath)) {
           highlighted = openPath
         }
         app.focus("files")
         return true
       }
-      const doc = openPath ? openDoc(root, openPath) : null
-      const most = doc ? Math.max(0, doc.width - 10) : 0
+      const doc = openPath && !showDiff ? openDoc(root, openPath) : null
+      const wide = showDiff ? (diffFor(openPath)?.width ?? 0) : (doc?.width ?? 0)
+      const most = Math.max(0, wide - 10)
       if (key.name === "right") {
         across = Math.min(most, across + (key.shift ? 20 : 4))
         return true
@@ -1006,11 +1348,11 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         return true
       }
       if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "ctrl+u")) {
-        const total = doc?.lines.length ?? 0
+        const total = showDiff ? (diffFor(openPath)?.rows.length ?? 0) : (doc?.lines.length ?? 0)
         const half = Math.max(1, Math.floor(viewRows / 2))
-        const now = offsets.get(openPath) ?? 0
+        const now = offsets.get(scrollKey()) ?? 0
         const next = key.base === "d" ? now + half : now - half
-        offsets.set(openPath, Math.max(0, Math.min(next, Math.max(0, total - viewRows))))
+        offsets.set(scrollKey(), Math.max(0, Math.min(next, Math.max(0, total - viewRows))))
         return true
       }
     }
@@ -1023,7 +1365,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     attach(host: Host) {
       app = host
     },
+    changesRead: () => changesRead,
     close: () => {
+      closed = true
+      clearInterval(poll)
       watcher.close()
       stopSettings()
     },
