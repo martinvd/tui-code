@@ -79,7 +79,7 @@ function sidebar(app: Awaited<ReturnType<typeof start>>["app"]) {
 function highlight(app: Awaited<ReturnType<typeof start>>["app"], label: string) {
   for (let i = 0; i < 40; i++) {
     const row = sidebar(app).findIndex((line) => line.includes(label))
-    if (row >= 0 && app.cell(3, row).bg === "#04395e") {
+    if (row >= 0 && app.cell(3, row).bg === "#2d4f67") {
       return
     }
     app.press("down")
@@ -193,7 +193,7 @@ test("Backspace goes up a folder and keeps your place", async () => {
   assert.ok(rows.includes("     a.txt"), rows.join("\n"))
   assert.ok(rows.includes("   sibling.txt"), rows.join("\n"))
   assert.match(app.screen()[0] ?? "", /a\.txt\s+inner/)
-  assert.equal(app.cell(3, rows.indexOf(" ▾ inner")).bg, "#04395e")
+  assert.equal(app.cell(3, rows.indexOf(" ▾ inner")).bg, "#2d4f67")
   app.press(".")
   assert.match(explorer(app)[0] ?? "", /outer\/inner$/)
   app.press("backspace")
@@ -313,20 +313,20 @@ test("files and folders git ignores are dimmed, and follow .gitignore edits", as
     assert.ok(row >= 0, explorer(app).join("\n"))
     return app.cell(explorer(app)[row]?.indexOf(label) ?? 0, row).fg
   }
-  assert.equal(color("debug.log"), "#6e6e6e")
+  assert.equal(color("debug.log"), "#75797f")
   // The focused row is drawn bright, ignored or not: move off the first row before reading it.
   highlight(app, ".gitignore")
-  assert.equal(color("sub"), "#6e6e6e")
-  assert.equal(color("a.txt"), "#cccccc")
+  assert.equal(color("sub"), "#75797f")
+  assert.equal(color("a.txt"), "#c5c9c7")
   highlight(app, "▸ sub")
   app.press("enter")
-  assert.equal(color("deep.txt"), "#6e6e6e")
-  assert.equal(color("sub"), "#ffffff")
+  assert.equal(color("deep.txt"), "#75797f")
+  assert.equal(color("sub"), "#f2f1ef")
   app.press("up")
 
   writeFileSync(join(root, ".gitignore"), "*.log\n")
-  await until(app, () => color("sub") === "#cccccc")
-  assert.equal(color("debug.log"), "#6e6e6e")
+  await until(app, () => color("sub") === "#c5c9c7")
+  assert.equal(color("debug.log"), "#75797f")
   viewer.close()
 })
 
@@ -340,7 +340,7 @@ test("ignored files are dimmed inside a repo opened from the folder above it", a
   app.press("up")
   const row = explorer(app).findIndex((line) => line.endsWith("▸ sub"))
   assert.ok(row >= 0, explorer(app).join("\n"))
-  assert.equal(app.cell(explorer(app)[row]?.indexOf("sub") ?? 0, row).fg, "#6e6e6e")
+  assert.equal(app.cell(explorer(app)[row]?.indexOf("sub") ?? 0, row).fg, "#75797f")
   viewer.close()
 })
 
@@ -353,7 +353,7 @@ test("typing a name in the explorer moves to it, and q . [ ] still work once you
   const { app, quitted } = await start(100, 24, folder)
   const current = () => {
     const rows = explorer(app)
-    return rows.find((_, y) => y > 0 && app.cell(3, y).bg === "#04395e")?.trim()
+    return rows.find((_, y) => y > 0 && app.cell(3, y).bg === "#2d4f67")?.trim()
   }
   app.type("apr")
   assert.equal(current(), "apricot.txt")
@@ -373,7 +373,7 @@ test("typing a name in the explorer moves to it, and q . [ ] still work once you
 
 test("Left on a top-level row moves to .. without going up", async () => {
   const { app } = await start(100, 24, fixture())
-  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#04395e")?.trim()
+  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#2d4f67")?.trim()
   highlight(app, "▸ sub")
   app.press("right")
   highlight(app, "deep.txt")
@@ -394,7 +394,7 @@ test("an empty folder opens and closes like any other, showing nothing inside", 
   mkdirSync(join(folder, "full"))
   writeFileSync(join(folder, "full", "in.txt"), "in\n")
   const { app } = await start(100, 24, folder)
-  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#04395e")?.trim()
+  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#2d4f67")?.trim()
   highlight(app, "▸ empty")
   app.press("right")
   assert.equal(current(), "▾ empty")
@@ -413,7 +413,7 @@ test("an empty folder opens and closes like any other, showing nothing inside", 
 
 test("Right on .. goes back to the row Left came from", async () => {
   const { app } = await start(100, 24, fixture())
-  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#04395e")?.trim()
+  const current = () => explorer(app).find((_, y) => y > 0 && app.cell(3, y).bg === "#2d4f67")?.trim()
   highlight(app, "a.txt")
   app.press("left")
   assert.equal(current(), "..")
@@ -504,6 +504,12 @@ test("saving the settings file applies it at once", async () => {
     await settle(app)
     assert.doesNotMatch(app.screen().join("\n"), /secret/)
     assert.match(app.screen().join("\n"), /1 {4}x/, "and 2 once saved")
+
+    writeFileSync(file, `{ "editor.tabSize": 2, "files.exclude": { "secret": true }, "workbench.colors": { "editor": "#102030" } }`)
+    await settle(app)
+    const line = app.find("1    x")
+    assert.ok(line)
+    assert.equal(app.cell(line.x, line.y).bg, "#102030", "colors change too")
 
     writeFileSync(file, `{ "editor.tabSize": 99 }`)
     await settle(app)

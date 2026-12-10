@@ -72,7 +72,7 @@ test("the changes panel lists changed, added and deleted files above the explore
   assert.match(rows[3] ?? "", /^ {2}gone\.txt sub +D$/)
   // The explorer follows, after a line across the sidebar.
   assert.equal(rows[4], "─".repeat(24))
-  assert.equal(app.cell(0, 4).fg, "#2b2b2b")
+  assert.equal(app.cell(0, 4).fg, "#393b44")
   assert.match(rows[5] ?? "", /…|tui-code-changes-/)
 })
 
@@ -90,7 +90,7 @@ test("clicking a change shows its diff with old and new line numbers", async () 
   assert.doesNotMatch(screen, /⋯/)
   const added = app.find("+ 2")
   assert.ok(added)
-  assert.equal(app.cell(added.x, added.y).bg, "#1f3326")
+  assert.equal(app.cell(added.x, added.y).bg, "#2b3328")
 })
 
 test("the keys move through the changes, Enter goes to the diff, and Esc comes back", async () => {
@@ -289,7 +289,7 @@ test("when both sides have commits and git config doesn't say how, Pull… asks"
   // Push is grey until the remote's commit is pulled in, and a click says why.
   const push = app.find(" ↑1 Push ")
   assert.ok(push)
-  assert.equal(app.cell(push.x + 1, 0).fg, "#5a5a5a")
+  assert.equal(app.cell(push.x + 1, 0).fg, "#5c6066")
   press(app, "↑1 Push")
   assert.ok(screenHas(app, "Pull first"), app.screen().join("\n"))
   app.press("down")

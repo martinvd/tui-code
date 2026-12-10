@@ -91,6 +91,27 @@ test("the sidebar width is a whole number of columns from 12 to 200", () => {
   assert.match(warnings[0] ?? "", /"workbench\.sideBar\.width" should be a whole number from 12 to 200/)
 })
 
+test("colors replace the defaults one by one", () => {
+  const { settings, warnings } = parseSettings(
+    `{ "workbench.colors": { "accent": "#ABCDEF", "editor": "blue", "glow": "#000000" } }`,
+  )
+  assert.equal(settings.colors.accent, "#abcdef")
+  assert.equal(settings.colors.editor, defaultSettings().colors.editor, "a bad color keeps its default")
+  assert.match(warnings[0] ?? "", /"workbench\.colors" › "editor" should be a color/)
+  assert.match(warnings[1] ?? "", /Unknown color "glow"/)
+  assert.match(parseSettings(`{ "workbench.colors": [] }`).warnings[0] ?? "", /should be an object of colors/)
+})
+
+test("using new settings keeps the same colors object", () => {
+  const colors = settings.colors
+  try {
+    useSettings({ ...defaultSettings(), colors: { ...defaultSettings().colors, text: "#123456" } })
+    assert.equal(colors.text, "#123456")
+  } finally {
+    useSettings(defaultSettings())
+  }
+})
+
 test("setting one value keeps the rest of the file, comments and all", () => {
   const key = "workbench.sideBar.width"
   assert.equal(setSetting("", key, 30), `{\n  "workbench.sideBar.width": 30\n}\n`)

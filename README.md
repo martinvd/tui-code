@@ -112,8 +112,40 @@ and so is every setting in it. It allows comments and trailing commas.
   // and double-clicking it takes this out again.
   // Without it, the explorer takes about a fifth of the screen.
   "workbench.sideBar.width": 32,
+
+  // Colors to change, each "#rrggbb". The rest keep their defaults.
+  "workbench.colors": {
+    "accent": "#7fb4ca",
+  },
 }
 ```
+
+These are the colors `workbench.colors` can change, with their defaults:
+
+| Color         | Default   | What it colors                                                    |
+| ------------- | --------- | ----------------------------------------------------------------- |
+| `editor`      | `#090e13` | The file's background                                             |
+| `sideBar`     | `#14171d` | The explorer, the changes panel, the title and the status bar     |
+| `overlay`     | `#22262d` | Quick open, dialogs and toasts                                    |
+| `border`      | `#393b44` | Rules and the explorer's border                                   |
+| `text`        | `#c5c9c7` | Most text                                                         |
+| `bright`      | `#f2f1ef` | Text that stands out: the open file, the focused row, titles      |
+| `muted`       | `#a4a7a4` | Secondary text: hints, the status bar, empty lists                |
+| `faint`       | `#5c6066` | Text further back: line numbers, folder names next to files       |
+| `accent`      | `#8ba4b0` | The prompt mark, matched letters, a hovered button                |
+| `focused`     | `#2d4f67` | The row the keys are on, in the part with the focus               |
+| `unfocused`   | `#393b44` | The row the keys are on elsewhere, and resting buttons            |
+| `open`        | `#1c1e25` | The row of the file that's open                                   |
+| `ignored`     | `#75797f` | Files and folders git ignores                                     |
+| `warning`     | `#dca561` | Problems in the status bar                                        |
+| `added`       | `#87a987` | Added lines' sign, added files' letter, what's done               |
+| `removed`     | `#e46876` | Removed lines' sign, deleted files' letter, what failed           |
+| `addedLine`   | `#2b3328` | The background of an added line in a diff                         |
+| `removedLine` | `#43242b` | The background of a removed line in a diff                        |
+| `hunk`        | `#252535` | The background of a diff's `@@` lines                             |
+| `modified`    | `#dca561` | Modified files' letter                                            |
+| `renamed`     | `#7aa89f` | Renamed and untracked files' letter                               |
+| `conflict`    | `#c34043` | Conflicted files' letter                                          |
 
 To open the settings file in the viewer, press `Ctrl+P`, type `>settings` and press `Enter`. The
 explorer stays where it was. In kitty, Ghostty and WezTerm, `Ctrl+,` opens it too; most other

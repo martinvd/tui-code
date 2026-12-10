@@ -51,27 +51,8 @@ import {
 } from "./settings.ts"
 import { watchFolders } from "./watch.ts"
 
-// Colors: one page, one raised sidebar, one overlay, greys for text, one accent.
-const EDITOR = "#1e1e1e"
-const SIDEBAR = "#181818"
-const OVERLAY = "#252526"
-const LINE = "#2b2b2b"
-const TEXT = "#cccccc"
-const BRIGHT = "#ffffff"
-const MUTED = "#858585"
-const FAINT = "#5a5a5a"
-const ACCENT = "#3794ff"
-const ROW_FOCUSED = "#04395e"
-const ROW_RESTING = "#37373d"
-const ROW_OPEN = "#2a2d2e"
-const IGNORED = "#6e6e6e"
-const WARNING = "#cca700"
-const ADDED_BG = "#1f3326"
-const REMOVED_BG = "#3d2023"
-const HUNK_BG = "#1b2733"
-const ADDED_SIGN = "#81b88b"
-const REMOVED_SIGN = "#e06c75"
-
+// Colors come from the settings: one page, one raised sidebar, one overlay, greys for text, one accent.
+const color = settings.colors
 
 /** How often the changes panel asks git again, for edits in folders that aren't watched and commits. */
 const CHANGES_POLL_MS = 2000
@@ -81,57 +62,76 @@ function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Na
   return table
 }
 
-const style = styles({
-  editor: { bg: EDITOR, fg: TEXT },
-  sidebar: { bg: SIDEBAR, fg: TEXT },
-  overlay: { bg: OVERLAY, fg: TEXT },
-  gutter: { bg: EDITOR, fg: FAINT },
-  notice: { bg: EDITOR, fg: MUTED, italic: true },
-  title: { bg: SIDEBAR, fg: TEXT, bold: true },
-  titlePath: { bg: SIDEBAR, fg: FAINT },
-  tab: { bg: EDITOR, fg: BRIGHT },
-  tabPath: { bg: EDITOR, fg: MUTED },
-  status: { bg: SIDEBAR, fg: MUTED },
-  warning: { bg: SIDEBAR, fg: WARNING },
-  statusKey: { bg: SIDEBAR, fg: TEXT },
-  accent: { bg: SIDEBAR, fg: ACCENT },
-  rule: { bg: EDITOR, fg: LINE },
-  diffTag: { bg: EDITOR, fg: ACCENT },
-  button: { bg: ROW_RESTING, fg: TEXT },
-  buttonHover: { bg: ACCENT, fg: BRIGHT },
-  buttonBlocked: { bg: "#232323", fg: FAINT },
-  choiceOn: { bg: ROW_FOCUSED, fg: BRIGHT },
-  syncing: { bg: SIDEBAR, fg: MUTED, italic: true },
-  confirm: { bg: OVERLAY, fg: TEXT },
-  confirmTitle: { bg: OVERLAY, fg: BRIGHT, bold: true },
-  confirmHint: { bg: OVERLAY, fg: MUTED },
-  toast: { bg: OVERLAY, fg: TEXT },
-  toastTitle: { bg: OVERLAY, fg: BRIGHT, bold: true },
-  toastFailed: { bg: OVERLAY, fg: REMOVED_SIGN },
-  toastDone: { bg: OVERLAY, fg: ADDED_SIGN },
-  hunk: { bg: HUNK_BG, fg: MUTED },
-  ignored: { fg: IGNORED },
-})
-
-/** The color of each kind of change's letter in the changes panel. */
-const KIND_STYLES: Record<ChangeKind, StyleInput> = {
-  M: { fg: "#e2c08d", bold: true },
-  A: { fg: "#81b88b", bold: true },
-  D: { fg: "#e06c75", bold: true },
-  R: { fg: "#73c991", bold: true },
-  U: { fg: "#73c991", bold: true },
-  C: { fg: "#e4676b", bold: true },
+function buildStyles() {
+  return styles({
+    editor: { bg: color.editor, fg: color.text },
+    sidebar: { bg: color.sideBar, fg: color.text },
+    overlay: { bg: color.overlay, fg: color.text },
+    gutter: { bg: color.editor, fg: color.faint },
+    notice: { bg: color.editor, fg: color.muted, italic: true },
+    title: { bg: color.sideBar, fg: color.text, bold: true },
+    titlePath: { bg: color.sideBar, fg: color.faint },
+    tab: { bg: color.editor, fg: color.bright },
+    tabPath: { bg: color.editor, fg: color.muted },
+    status: { bg: color.sideBar, fg: color.muted },
+    warning: { bg: color.sideBar, fg: color.warning },
+    statusKey: { bg: color.sideBar, fg: color.text },
+    accent: { bg: color.sideBar, fg: color.accent },
+    rule: { bg: color.editor, fg: color.border },
+    diffTag: { bg: color.editor, fg: color.accent },
+    button: { bg: color.unfocused, fg: color.text },
+    buttonHover: { bg: color.accent, fg: color.bright },
+    buttonBlocked: { bg: color.open, fg: color.faint },
+    choiceOn: { bg: color.focused, fg: color.bright },
+    syncing: { bg: color.sideBar, fg: color.muted, italic: true },
+    confirm: { bg: color.overlay, fg: color.text },
+    confirmTitle: { bg: color.overlay, fg: color.bright, bold: true },
+    confirmHint: { bg: color.overlay, fg: color.muted },
+    toast: { bg: color.overlay, fg: color.text },
+    toastTitle: { bg: color.overlay, fg: color.bright, bold: true },
+    toastFailed: { bg: color.overlay, fg: color.removed },
+    toastDone: { bg: color.overlay, fg: color.added },
+    hunk: { bg: color.hunk, fg: color.muted },
+    ignored: { fg: color.ignored },
+  })
 }
 
-export const theme: Theme = {
-  ...defaultTheme,
-  primary: { fg: ACCENT, bold: true },
-  muted: { fg: FAINT },
-  highlight: { bg: ROW_FOCUSED, fg: BRIGHT },
-  selected: {},
-  border: { fg: LINE },
-  match: { fg: ACCENT, bold: true },
-  surface: { bg: OVERLAY },
+const style = buildStyles()
+
+/** The color of each kind of change's letter in the changes panel. */
+const KIND_STYLES: Record<ChangeKind, StyleInput> = buildKindStyles()
+
+function buildKindStyles(): Record<ChangeKind, StyleInput> {
+  return {
+    M: { fg: color.modified, bold: true },
+    A: { fg: color.added, bold: true },
+    D: { fg: color.removed, bold: true },
+    R: { fg: color.renamed, bold: true },
+    U: { fg: color.renamed, bold: true },
+    C: { fg: color.conflict, bold: true },
+  }
+}
+
+function buildTheme(): Theme {
+  return {
+    ...defaultTheme,
+    primary: { fg: color.accent, bold: true },
+    muted: { fg: color.faint },
+    highlight: { bg: color.focused, fg: color.bright },
+    selected: {},
+    border: { fg: color.border },
+    match: { fg: color.accent, bold: true },
+    surface: { bg: color.overlay },
+  }
+}
+
+export const theme: Theme = buildTheme()
+
+/** Draws with the colors in the settings from now on. The objects stay the same, so `runApp` keeps its theme. */
+export function restyle() {
+  Object.assign(style, buildStyles())
+  Object.assign(KIND_STYLES, buildKindStyles())
+  Object.assign(theme, buildTheme())
 }
 
 const HOME = homedir()
@@ -178,6 +178,7 @@ export interface Host {
  * Pass `view` and `keys` to `runApp`, then `attach` the app it returns.
  */
 export function createViewer(start: string, quit: () => void, warnings: readonly string[] = []) {
+  restyle()
   let root = start
   /** Shown in the status bar until the first key press: problems with the settings file. */
   let warning = warnings.join(" · ")
@@ -382,6 +383,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const loaded = loadSettings(settingsFile)
     const before = [...settings.exclude].sort().join("\n")
     useSettings(loaded.settings)
+    restyle()
     warning = loaded.warnings.join(" · ")
     forgetDocs(root, dirname(settingsFile))
     if ([...settings.exclude].sort().join("\n") !== before) {
@@ -769,7 +771,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       QuickOpen.Layer(root, box, () => {
         paint(frame, box, style.overlay)
         const field: Rect = { x: box.x + 2, y: box.y + 1, columns: box.columns - 4, rows: 1 }
-        text(frame, box.x + 1, field.y, "›", mergeStyles(style.overlay, { fg: ACCENT }))
+        text(frame, box.x + 1, field.y, "›", mergeStyles(style.overlay, { fg: color.accent }))
         Input.Root(
           frame,
           {
@@ -786,7 +788,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           },
           (input) => Input.Field(input, field),
         )
-        text(frame, box.x, box.y + 2, "─".repeat(box.columns), mergeStyles(style.overlay, { fg: LINE }))
+        text(frame, box.x, box.y + 2, "─".repeat(box.columns), mergeStyles(style.overlay, { fg: color.border }))
         const list: Rect = { x: box.x, y: box.y + 3, columns: box.columns, rows: box.rows - 3 }
         if (quick.results.length === 0) {
           const empty = inCommands(quick.query)
@@ -794,7 +796,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             : quick.all
               ? "No matching files"
               : "Indexing files…"
-        text(frame, list.x + 2, list.y, empty, mergeStyles(style.overlay, { fg: MUTED }))
+        text(frame, list.x + 2, list.y, empty, mergeStyles(style.overlay, { fg: color.muted }))
           return
         }
         const first = Math.max(0, Math.min(quick.index - list.rows + 1, quick.results.length - list.rows))
@@ -802,7 +804,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         for (let row = 0; row < list.rows && top + row < quick.results.length; row++) {
           const path = quick.results[top + row] as string
           const on = top + row === quick.index
-          const ground: StyleInput = on ? { bg: ROW_FOCUSED, fg: BRIGHT } : style.overlay
+          const ground: StyleInput = on ? { bg: color.focused, fg: color.bright } : style.overlay
           const y = list.y + row
           paint(frame, { x: list.x, y, columns: list.columns, rows: 1 }, ground)
           const slash = path.lastIndexOf("/")
@@ -812,7 +814,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           if (folder) {
             const room = list.x + list.columns - 2 - (x + 1)
             if (room > 3) {
-              text(frame, x + 1, y, truncate(folder, room), mergeStyles(ground, { fg: on ? TEXT : MUTED }))
+              text(frame, x + 1, y, truncate(folder, room), mergeStyles(ground, { fg: on ? color.text : color.muted }))
             }
           }
         }
@@ -879,7 +881,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const listRows = Math.min(Math.max(1, changes.length), most)
     const [top, rule, rest] = split(rect, "rows", [1 + listRows, 1, -1])
     drawChanges(frame, top, changes, branch)
-    text(frame, rule.x, rule.y, "─".repeat(rule.columns), { bg: SIDEBAR, fg: LINE })
+    text(frame, rule.x, rule.y, "─".repeat(rule.columns), { bg: color.sideBar, fg: color.border })
     drawExplorer(frame, rest)
   }
 
@@ -914,7 +916,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       (listbox) => {
         Listbox.Content(listbox, body)
         if (list.length === 0) {
-          text(frame, body.x + 2, body.y, truncate("No changes", body.columns - 2), mergeStyles(style.sidebar, { fg: MUTED, italic: true }))
+          text(frame, body.x + 2, body.y, truncate("No changes", body.columns - 2), mergeStyles(style.sidebar, { fg: color.muted, italic: true }))
           return
         }
         const focused = app.focused().startsWith("changes")
@@ -924,9 +926,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const y = body.y + index
           const current = change.path === changeHighlighted
           const opened = showDiff && change.path === openPath
-          const bg = current ? (focused ? ROW_FOCUSED : ROW_RESTING) : opened ? ROW_OPEN : SIDEBAR
+          const bg = current ? (focused ? color.focused : color.unfocused) : opened ? color.open : color.sideBar
           const active = current && focused
-          const ground: StyleInput = { bg, fg: active ? BRIGHT : TEXT }
+          const ground: StyleInput = { bg, fg: active ? color.bright : color.text }
           paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
           // The letter at the right edge, the name, then its folder in grey in what room is left.
           const letterX = body.x + body.columns - 2
@@ -935,7 +937,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const name = change.path.slice(slash + 1)
           const folder = slash >= 0 ? change.path.slice(0, slash) : ""
           const nameStyle = mergeStyles(ground, {
-            fg: change.kind === "D" ? MUTED : active ? BRIGHT : TEXT,
+            fg: change.kind === "D" ? color.muted : active ? color.bright : color.text,
             strikethrough: change.kind === "D",
             bold: opened,
           })
@@ -943,7 +945,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const x = text(frame, body.x + 2, y, truncate(name, Math.max(0, end - body.x - 2)), nameStyle)
           const room = end - (x + 1)
           if (folder && room > 3) {
-            text(frame, x + 1, y, truncateStart(folder, room), mergeStyles(ground, { fg: active ? TEXT : FAINT }))
+            text(frame, x + 1, y, truncateStart(folder, room), mergeStyles(ground, { fg: active ? color.text : color.faint }))
           }
         }
       },
@@ -1436,23 +1438,23 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const current = row.value === highlighted
           const bg = current
             ? focused
-              ? ROW_FOCUSED
-              : ROW_RESTING
+              ? color.focused
+              : color.unfocused
             : row.value === openPath && !showDiff
-              ? ROW_OPEN
-              : SIDEBAR
+              ? color.open
+              : color.sideBar
           const active = current && focused
-          const base: StyleInput = { bg, fg: active ? BRIGHT : row.value === UP ? MUTED : TEXT }
+          const base: StyleInput = { bg, fg: active ? color.bright : row.value === UP ? color.muted : color.text }
           const dim = node?.ignored === true && !active
           const ground = dim ? mergeStyles(base, style.ignored) : base
           paint(frame, { x: body.x, y, columns: body.columns, rows: 1 }, ground)
           const indent = 1 + row.depth * 2
           if (node?.dir) {
-            const arrow = dim ? ground : mergeStyles(ground, { fg: MUTED })
+            const arrow = dim ? ground : mergeStyles(ground, { fg: color.muted })
             text(frame, body.x + indent, y, expanded.includes(row.value) ? "▾" : "▸", arrow)
           }
           const name = truncate(row.label, Math.max(0, body.columns - indent - 3))
-          const opened: StyleInput = dim ? { bold: true } : { fg: BRIGHT, bold: true }
+          const opened: StyleInput = dim ? { bold: true } : { fg: color.bright, bold: true }
           const nameStyle = row.value === openPath && !showDiff ? mergeStyles(ground, opened) : ground
           text(frame, body.x + indent + 2, y, name, nameStyle)
         }
@@ -1599,10 +1601,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
               text(frame, textX, lineY, truncate(row.text, textRoom), style.notice)
               continue
             }
-            const bg = row.kind === "add" ? ADDED_BG : row.kind === "del" ? REMOVED_BG : EDITOR
-            const ground: StyleInput = { bg, fg: TEXT }
+            const bg = row.kind === "add" ? color.addedLine : row.kind === "del" ? color.removedLine : color.editor
+            const ground: StyleInput = { bg, fg: color.text }
             paint(frame, line, ground)
-            const numbers = mergeStyles(ground, { fg: FAINT })
+            const numbers = mergeStyles(ground, { fg: color.faint })
             if (row.old) {
               const number = String(row.old)
               text(frame, oldX + digits - number.length, lineY, number, numbers)
@@ -1613,7 +1615,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             }
             if (row.kind !== "same") {
               const sign = row.kind === "add" ? "+" : "-"
-              text(frame, signX, lineY, sign, mergeStyles(ground, { fg: row.kind === "add" ? ADDED_SIGN : REMOVED_SIGN }))
+              text(frame, signX, lineY, sign, mergeStyles(ground, { fg: row.kind === "add" ? color.added : color.removed }))
             }
             const shown = visibleSlice(row.text, across, textRoom)
             if (shown) {
@@ -1812,7 +1814,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const [explorer, divider, viewer] = split(main, "columns", [sideBarWidth(main.columns), 1, -1])
     drawSidebar(frame, explorer)
     for (let y = divider.y; y < divider.y + divider.rows; y++) {
-      text(frame, divider.x, y, "│", { bg: SIDEBAR, fg: drag.on ? ACCENT : LINE })
+      text(frame, divider.x, y, "│", { bg: color.sideBar, fg: drag.on ? color.accent : color.border })
     }
     drawViewer(frame, viewer)
     drawStatus(frame, status)

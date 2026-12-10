@@ -10,14 +10,96 @@ export interface Settings {
   exclude: Set<string>
   /** The explorer's width in columns, or 0 to size it to the screen. Dragging its border sets it. */
   sideBarWidth: number
+  /** The colors the app draws with. `workbench.colors` changes any of them. */
+  colors: Colors
 }
+
+/** Every color the app draws with, by what it colors. Each is `#rrggbb`. */
+/** A color as `#rrggbb`. */
+export type Hex = `#${string}`
+
+export interface Colors {
+  /** The file's background. */
+  editor: Hex
+  /** The explorer, the changes panel, the title and the status bar. */
+  sideBar: Hex
+  /** Quick open, dialogs and toasts. */
+  overlay: Hex
+  /** Rules and the explorer's border. */
+  border: Hex
+  /** Most text. */
+  text: Hex
+  /** Text that stands out: the open file, the focused row, titles. */
+  bright: Hex
+  /** Secondary text: hints, the status bar, empty lists. */
+  muted: Hex
+  /** Text further back: line numbers, folder names next to files. */
+  faint: Hex
+  /** What acts or matches: the prompt mark, matched letters, a hovered button. */
+  accent: Hex
+  /** The row the keys are on, in the part with the focus. */
+  focused: Hex
+  /** The row the keys are on elsewhere, and resting buttons. */
+  unfocused: Hex
+  /** The row of the file that's open. */
+  open: Hex
+  /** Files and folders git ignores. */
+  ignored: Hex
+  /** Problems in the status bar. */
+  warning: Hex
+  /** Added lines' sign, added files' letter, and what's done. */
+  added: Hex
+  /** Removed lines' sign, deleted files' letter, and what failed. */
+  removed: Hex
+  /** The background of an added line in a diff. */
+  addedLine: Hex
+  /** The background of a removed line in a diff. */
+  removedLine: Hex
+  /** The background of a diff's `@@` lines. */
+  hunk: Hex
+  /** Modified files' letter. */
+  modified: Hex
+  /** Renamed and untracked files' letter. */
+  renamed: Hex
+  /** Conflicted files' letter. */
+  conflict: Hex
+}
+
+export function defaultColors(): Colors {
+  return {
+    editor: "#090e13",
+    sideBar: "#14171d",
+    overlay: "#22262d",
+    border: "#393b44",
+    text: "#c5c9c7",
+    bright: "#f2f1ef",
+    muted: "#a4a7a4",
+    faint: "#5c6066",
+    accent: "#8ba4b0",
+    focused: "#2d4f67",
+    unfocused: "#393b44",
+    open: "#1c1e25",
+    ignored: "#75797f",
+    warning: "#dca561",
+    added: "#87a987",
+    removed: "#e46876",
+    addedLine: "#2b3328",
+    removedLine: "#43242b",
+    hunk: "#252535",
+    modified: "#dca561",
+    renamed: "#7aa89f",
+    conflict: "#c34043",
+  }
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/
 
 /** The narrowest and widest `workbench.sideBar.width` the file may set. */
 export const SIDEBAR_MIN = 12
 export const SIDEBAR_MAX = 200
 
 export function defaultSettings(): Settings {
-  return { tabSize: 4, exclude: new Set([".git", ".DS_Store"]), sideBarWidth: 0 }
+  return { tabSize: 4, exclude: new Set([".git", ".DS_Store"]), sideBarWidth: 0, colors: defaultColors() }
 }
 
 function tilde(path: string) {
@@ -32,6 +114,8 @@ export function useSettings(next: Settings) {
   settings.tabSize = next.tabSize
   settings.exclude = next.exclude
   settings.sideBarWidth = next.sideBarWidth
+  // Copied into the same object, so whatever holds `settings.colors` sees the new ones.
+  Object.assign(settings.colors, next.colors)
 }
 
 /**
@@ -132,6 +216,21 @@ export function parseSettings(source: string, path = "settings.json"): { setting
         result.sideBarWidth = value
       } else {
         warnings.push(`"workbench.sideBar.width" should be a whole number from ${SIDEBAR_MIN} to ${SIDEBAR_MAX}`)
+      }
+    } else if (key === "workbench.colors") {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        warnings.push(`"workbench.colors" should be an object of colors, like { "accent": "#8ba4b0" }`)
+        continue
+      }
+      const colors = result.colors as unknown as Record<string, Hex>
+      for (const [name, color] of Object.entries(value as Record<string, unknown>)) {
+        if (!(name in colors)) {
+          warnings.push(`Unknown color "${name}" in "workbench.colors"`)
+        } else if (typeof color === "string" && HEX.test(color)) {
+          colors[name] = color.toLowerCase() as Hex
+        } else {
+          warnings.push(`"workbench.colors" › "${name}" should be a color like "#8ba4b0"`)
+        }
       }
     } else {
       warnings.push(`Unknown setting "${key}"`)
