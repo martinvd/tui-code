@@ -1,4 +1,5 @@
 import { execFile, spawnSync } from "node:child_process"
+import { errorMessage } from "./errors.ts"
 
 /** What happened to a file since the last commit, as one letter. */
 export type ChangeKind = "M" | "A" | "D" | "R" | "U" | "C"
@@ -472,7 +473,7 @@ export async function sync(root: string, action: SyncAction, branch: Branch): Pr
         },
       )
     } catch (error) {
-      done({ ok: false, output: (error as Error).message })
+      done({ ok: false, output: errorMessage(error) })
     }
   })
   if (result.ok) {

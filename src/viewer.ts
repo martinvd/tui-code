@@ -46,6 +46,7 @@ import {
 } from "./buffer.ts"
 import { columnOf, createWrapped, indexAt, rowOf, rowStart, spansToColumns, visibleSlice, wrapLine } from "./columns.ts"
 import { type Doc, describe, forgetDoc, forgetDocs, openDoc } from "./document.ts"
+import { errorMessage } from "./errors.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import {
   type Branch,
@@ -91,6 +92,22 @@ const color = settings.colors
 
 /** How often the changes panel asks git again, for edits in folders that aren't watched and commits. */
 const CHANGES_POLL_MS = 2000
+
+function splitTwo(rect: Rect, direction: "rows" | "columns", sizes: number[]): [Rect, Rect] {
+  const [first, second] = split(rect, direction, sizes)
+  if (!first || !second) {
+    throw new Error("split gave fewer rects than sizes")
+  }
+  return [first, second]
+}
+
+function splitThree(rect: Rect, direction: "rows" | "columns", sizes: number[]): [Rect, Rect, Rect] {
+  const [first, second, third] = split(rect, direction, sizes)
+  if (!first || !second || !third) {
+    throw new Error("split gave fewer rects than sizes")
+  }
+  return [first, second, third]
+}
 
 // Without this, scriptc types each entry by its own fields and copies it into StyleInput (warning SC6001).
 function styles<Name extends string>(table: Record<Name, StyleInput>): Record<Name, StyleInput> {
@@ -1192,7 +1209,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       writeFileSync(key, contents(buffer))
       markSaved(buffer, statSync(key).mtimeMs)
     } catch (error) {
-      tell(`Can't save ${name}`, (error as Error).message, true)
+      tell(`Can't save ${name}`, errorMessage(error), true)
       return false
     }
     forgetDoc(root, key)
@@ -1709,7 +1726,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     // The list takes up to two fifths of the sidebar; past that it scrolls.
     const most = Math.max(1, Math.floor(rect.rows * 0.4) - 1)
     const listRows = Math.min(Math.max(1, changes.length), most)
-    const [top, rule, rest] = split(rect, "rows", [1 + listRows, 1, -1])
+    const [top, rule, rest] = splitThree(rect, "rows", [1 + listRows, 1, -1])
     drawChanges(frame, top, changes, branch)
     text(frame, rule.x, rule.y, "─".repeat(rule.columns), { bg: color.sideBar, fg: color.border })
     drawExplorer(frame, rest)
@@ -1717,7 +1734,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   function drawChanges(frame: Frame, rect: Rect, list: Change[], on: Branch | null) {
     paint(frame, rect, style.sidebar)
-    const [title, body] = split(rect, "rows", [1, -1])
+    const [title, body] = splitTwo(rect, "rows", [1, -1])
     drawChangesTitle(frame, title, on)
     Listbox.Root(
       frame,
@@ -2246,7 +2263,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   function drawExplorer(frame: Frame, rect: Rect) {
     paint(frame, rect, style.sidebar)
-    const [title, body] = split(rect, "rows", [1, -1])
+    const [title, body] = splitTwo(rect, "rows", [1, -1])
     const path = truncateStart(shortPath(root), title.columns - 2)
     const name = basename(root)
     const folder = name && path.endsWith(name) ? path.slice(0, path.length - name.length) : ""
@@ -2372,7 +2389,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   function drawViewer(frame: Frame, rect: Rect) {
     paint(frame, rect, style.editor)
     viewBody = null
-    const [header, rule, body] = split(rect, "rows", [1, 1, -1])
+    const [header, rule, body] = splitThree(rect, "rows", [1, 1, -1])
     text(frame, rule.x, rule.y, "─".repeat(rule.columns), style.rule)
 
     if (showDiff) {
@@ -2890,8 +2907,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     hoverHint = ""
     headingButtons = []
     paint(frame, frame.rect, style.editor)
-    const [main, status] = split(frame.rect, "rows", [-1, 1])
-    const [explorer, divider, viewer] = split(main, "columns", [sideBarWidth(main.columns), 1, -1])
+    const [main, status] = splitTwo(frame.rect, "rows", [-1, 1])
+    const [explorer, divider, viewer] = splitThree(main, "columns", [sideBarWidth(main.columns), 1, -1])
     drawSidebar(frame, explorer)
     for (let y = divider.y; y < divider.y + divider.rows; y++) {
       text(frame, divider.x, y, "│", { bg: color.sideBar, fg: drag.on ? color.accent : color.border })

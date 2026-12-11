@@ -187,7 +187,7 @@ function replace(buffer: Buffer, from: Pos, to: Pos, text: string): Pos {
   parts[last] = parts[last] + tail
   if (before) {
     // Typing in a long line measures only what changed, not the whole line again.
-    carry(before, parts[0] as string, from.col, to.col - from.col, text)
+    carry(before, parts[0], from.col, to.col - from.col, text)
   }
   const count = to.line - from.line + 1
   shiftStates(buffer.syntax, from.line, count, parts.length)

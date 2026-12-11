@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
+import { errorCode, errorMessage } from "./errors.ts"
 
 /** An open file: its lines, or why it can't be shown. */
 export interface Doc {
@@ -74,9 +75,9 @@ function read(root: string, path: string): Doc {
     doc.width = width * 2
   } catch (error) {
     doc.notice =
-      (error as { code?: string }).code === "ENOENT"
+      errorCode(error) === "ENOENT"
         ? "This file doesn't exist."
-        : `Can't read this file: ${(error as Error).message}`
+        : `Can't read this file: ${errorMessage(error)}`
   }
   return doc
 }
@@ -112,7 +113,7 @@ export function forgetDoc(root: string, path: string) {
 
 export function forgetDocs(root: string, folder: string) {
   const at = resolve(root, folder)
-  for (const key of [...cache.keys()]) {
+  for (const key of cache.keys()) {
     if (dirname(key) === at) {
       cache.delete(key)
     }

@@ -1,5 +1,6 @@
 import { watch } from "node:fs"
 import { join } from "node:path"
+import { errorCode } from "./errors.ts"
 
 const SETTLE_MS = 80
 const POLL_MS = 2000
@@ -64,7 +65,7 @@ export function watchFolders(onChange: (folders: string[]) => void) {
       })
       watchers.set(folder, () => watcher.close())
     } catch (error) {
-      if ((error as { code?: string }).code === "ENOENT") {
+      if (errorCode(error) === "ENOENT") {
         gone(folder)
       } else {
         startPolling(folder)

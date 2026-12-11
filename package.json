@@ -6,13 +6,22 @@
     "test": "node --test test/",
     "dev": "node app.ts",
     "build": "scriptc build app.ts -o app",
-    "start": "./app"
+    "start": "./app",
+    "typecheck": "tsc -p . && tsc -p src",
+    "lint": "oxlint --type-aware",
+    "coverage": "scriptc coverage app.ts --fail-on type-claims",
+    "test:native": "for file in test/*.test.ts; do scriptc run \"$file\" || exit 1; done",
+    "check": "bun run typecheck && bun run lint && bun run coverage && bun run test && bun run test:native"
   },
   "dependencies": {
     "tui": "latest"
   },
   "devDependencies": {
-    "scriptc": "latest"
+    "@types/node": "^26.6.12",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "scriptc": "latest",
+    "typescript": "^7.0.2"
   },
   "trustedDependencies": [
     "scriptc"

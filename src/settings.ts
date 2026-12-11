@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { errorCode, errorMessage } from "./errors.ts"
 
 /** What the user can change in `settings.json`. Every key is optional. */
 export interface Settings {
@@ -172,10 +173,10 @@ export function loadSettings(path: string = settingsPath()): { settings: Setting
   try {
     source = readFileSync(path, "utf8")
   } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") {
+    if (errorCode(error) === "ENOENT") {
       return { settings: defaultSettings(), warnings: [] }
     }
-    return { settings: defaultSettings(), warnings: [`Can't read settings: ${(error as Error).message}`] }
+    return { settings: defaultSettings(), warnings: [`Can't read settings: ${errorMessage(error)}`] }
   }
   return parseSettings(source, path)
 }
@@ -218,7 +219,7 @@ export function parseSettings(source: string, path = "settings.json"): { setting
   try {
     data = JSON.parse(stripJsonc(source))
   } catch (error) {
-    return { settings: result, warnings: [`Settings aren't valid JSON: ${(error as Error).message} (in ${tilde(path)})`] }
+    return { settings: result, warnings: [`Settings aren't valid JSON: ${errorMessage(error)} (in ${tilde(path)})`] }
   }
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
     return { settings: result, warnings: [`Settings should be an object, like { "editor.tabSize": 2 } (in ${tilde(path)})`] }
@@ -231,8 +232,10 @@ export function parseSettings(source: string, path = "settings.json"): { setting
         warnings.push(`"editor.tabSize" should be a whole number from 1 to 16`)
       }
     } else if (key === "editor.wordWrap") {
-      if (value === "on" || value === "off") {
-        result.wordWrap = value === "on"
+      if (value === "on") {
+        result.wordWrap = true
+      } else if (value === "off") {
+        result.wordWrap = false
       } else {
         warnings.push(`"editor.wordWrap" should be "on" or "off"`)
       }
@@ -435,11 +438,11 @@ export function saveSetting(path: string, key: string, value: unknown): string {
   try {
     source = readFileSync(path, "utf8")
   } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT" && value === undefined) {
+    if (errorCode(error) === "ENOENT" && value === undefined) {
       return ""
     }
-    if ((error as { code?: string }).code !== "ENOENT") {
-      return `Can't save ${key}: ${(error as Error).message}`
+    if (errorCode(error) !== "ENOENT") {
+      return `Can't save ${key}: ${errorMessage(error)}`
     }
   }
   try {
@@ -451,7 +454,7 @@ export function saveSetting(path: string, key: string, value: unknown): string {
     writeFileSync(path, next)
     return ""
   } catch (error) {
-    return `Can't save ${key}: ${(error as Error).message} (in ${tilde(path)})`
+    return `Can't save ${key}: ${errorMessage(error)} (in ${tilde(path)})`
   }
 }
 

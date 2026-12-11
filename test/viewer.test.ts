@@ -88,7 +88,7 @@ function highlight(app: Awaited<ReturnType<typeof start>>["app"], label: string)
 }
 
 test("Enter on a folder opens it, Enter on a file focuses the viewer, Esc comes back", async () => {
-  const { app } = await start()
+  const { app } = await start(100, 48)
   highlight(app, "▸ src")
   app.press("enter")
   assert.ok(app.find("▾ src"))

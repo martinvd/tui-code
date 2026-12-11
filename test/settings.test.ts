@@ -60,7 +60,7 @@ test("a broken file warns instead of throwing", () => {
   const { settings, warnings } = parseSettings(`{ "editor.tabSize": `)
   assert.equal(settings.tabSize, 4)
   assert.equal(warnings.length, 1)
-  assert.match(warnings[0] as string, /aren't valid JSON/)
+  assert.match(warnings[0], /aren't valid JSON/)
 })
 
 test("a missing file gives the defaults with no warning", () => {

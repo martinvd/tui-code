@@ -28,6 +28,15 @@ import { createViewer, theme } from "../src/viewer.ts"
 const NAMES = ["plain", "comment", "keyword", "string", "number", "function", "type", "constant", "property", "operator"]
 
 /** Each line's colored pieces as `kind:text`, lexing from the first line's start. */
+/** Row `index` of what `pieces` gives, which must be there. */
+function row(rows: string[][], index: number): string[] {
+  const found = rows[index]
+  if (!found) {
+    throw new Error(`no row ${index}`)
+  }
+  return found
+}
+
 function pieces(path: string, source: string): string[][] {
   const lang = languageOf(path)
   assert.ok(lang, path)
@@ -39,7 +48,7 @@ function pieces(path: string, source: string): string[][] {
     const found: string[] = []
     for (let span = 0; span < spans.count; span++) {
       const [start, end, kind] = [spans.data[span * 3], spans.data[span * 3 + 1], spans.data[span * 3 + 2]] as number[]
-      found.push(`${NAMES[kind as number]}:${line.slice(start, end)}`)
+      found.push(`${NAMES[kind]}:${line.slice(start, end)}`)
     }
     return found
   })
@@ -59,7 +68,7 @@ function kindOf(path: string, source: string, piece: string) {
 
 test("TypeScript: keywords, strings, numbers, comments, calls and types", () => {
   const source = 'export const answer: Answer = compute(42, "yes") // note'
-  assert.deepEqual(pieces("a.ts", source)[0], [
+  assert.deepEqual(row(pieces("a.ts", source), 0), [
     "keyword:export",
     "keyword:const",
     "type:Answer",
@@ -73,48 +82,48 @@ test("TypeScript: keywords, strings, numbers, comments, calls and types", () => 
 
 test("TypeScript: soft keywords name values too", () => {
   const source = 'import { type A, from } from "x"\nconst from = range(from, to)'
-  const [first, second] = pieces("a.ts", source)
-  assert.deepEqual(first, ["keyword:import", "keyword:type", "type:A", "keyword:from", 'string:"x"'])
-  assert.deepEqual(second, ["keyword:const", "operator:=", "function:range"])
+  const lines = pieces("a.ts", source)
+  assert.deepEqual(row(lines, 0), ["keyword:import", "keyword:type", "type:A", "keyword:from", 'string:"x"'])
+  assert.deepEqual(row(lines, 1), ["keyword:const", "operator:=", "function:range"])
 })
 
 test("TypeScript: a regex where a value can't be, a division where it can", () => {
   assert.equal(kindOf("a.ts", "const re = /a\\/b[/]/g", "/a\\/b[/]/g"), "string")
   assert.equal(kindOf("a.ts", "return /x/.test(s)", "/x/"), "string")
-  assert.deepEqual(pieces("a.ts", "half = total / 2 / count")[0], ["operator:=", "operator:/", "number:2", "operator:/"])
+  assert.deepEqual(row(pieces("a.ts", "half = total / 2 / count"), 0), ["operator:=", "operator:/", "number:2", "operator:/"])
 })
 
 test("TypeScript: template strings span lines and hold expressions, nested ones too", () => {
   const lines = pieces("a.ts", "const s = `a ${b + `c ${d}`} e\nf ${g} h` + 1")
-  assert.deepEqual(lines[0]?.slice(2), ["string:`a ", "operator:${", "operator:+", "string:`c ", "operator:${", "operator:}", "string:`", "operator:}", "string: e"])
-  assert.deepEqual(lines[1], ["string:f ", "operator:${", "operator:}", "string: h`", "operator:+", "number:1"])
+  assert.deepEqual(row(lines, 0).slice(2), ["string:`a ", "operator:${", "operator:+", "string:`c ", "operator:${", "operator:}", "string:`", "operator:}", "string: e"])
+  assert.deepEqual(row(lines, 1), ["string:f ", "operator:${", "operator:}", "string: h`", "operator:+", "number:1"])
 })
 
 test("block comments carry over lines and end where they close", () => {
   const lines = pieces("a.c", "int a; /* one\ntwo\nthree */ int b;")
-  assert.deepEqual(lines[1], ["comment:two"])
-  assert.deepEqual(lines[2], ["comment:three */", "type:int"])
+  assert.deepEqual(row(lines, 1), ["comment:two"])
+  assert.deepEqual(row(lines, 2), ["comment:three */", "type:int"])
 })
 
 test("Python: triple-quoted strings, string prefixes, decorators and declarations", () => {
   const lines = pieces("a.py", '@cache\nclass A(Base):\n    """doc\n    more"""\n    x = f"{y}" # c')
-  assert.deepEqual(lines[0], ["function:@cache"])
-  assert.deepEqual(lines[1], ["keyword:class", "type:A", "type:Base"])
-  assert.deepEqual(lines[3], ['string:    more"""'])
-  assert.deepEqual(lines[4], ["operator:=", 'string:f"{y}"', "comment:# c"])
+  assert.deepEqual(row(lines, 0), ["function:@cache"])
+  assert.deepEqual(row(lines, 1), ["keyword:class", "type:A", "type:Base"])
+  assert.deepEqual(row(lines, 3), ['string:    more"""'])
+  assert.deepEqual(row(lines, 4), ["operator:=", 'string:f"{y}"', "comment:# c"])
 })
 
 test("keys in JSON, YAML, TOML and CSS", () => {
-  assert.deepEqual(pieces("a.json", '{"name": "x", "n": [1, true]}')[0], ['property:"name"', 'string:"x"', 'property:"n"', "number:1", "constant:true"])
-  assert.deepEqual(pieces("a.yaml", "- name: x # c\n  on: true\n  url: http://a")[0], ["operator:-", "property:name", "comment:# c"])
+  assert.deepEqual(row(pieces("a.json", '{"name": "x", "n": [1, true]}'), 0), ['property:"name"', 'string:"x"', 'property:"n"', "number:1", "constant:true"])
+  assert.deepEqual(row(pieces("a.yaml", "- name: x # c\n  on: true\n  url: http://a"), 0), ["operator:-", "property:name", "comment:# c"])
   assert.equal(kindOf("a.yaml", "url: http://a", "http"), "plain")
-  assert.deepEqual(pieces("a.toml", '[tool]\nname = "x"')[1], ["property:name", "operator:=", 'string:"x"'])
+  assert.deepEqual(row(pieces("a.toml", '[tool]\nname = "x"'), 1), ["property:name", "operator:=", 'string:"x"'])
   assert.equal(kindOf("a.toml", "[tool]", "[tool]"), "type")
-  assert.deepEqual(pieces("a.css", "a:hover { color: #fff !important; }")[0], ["property:color", "constant:#fff", "keyword:!important"])
+  assert.deepEqual(row(pieces("a.css", "a:hover { color: #fff !important; }"), 0), ["property:color", "constant:#fff", "keyword:!important"])
 })
 
 test("Rust lifetimes and macros, Go raw strings, shell variables", () => {
-  assert.deepEqual(pieces("a.rs", "fn f<'a>(x: &'a str) { println!(\"{}\", 'c') }")[0], [
+  assert.deepEqual(row(pieces("a.rs", "fn f<'a>(x: &'a str) { println!(\"{}\", 'c') }"), 0), [
     "keyword:fn",
     "function:f",
     "operator:<",
@@ -128,18 +137,18 @@ test("Rust lifetimes and macros, Go raw strings, shell variables", () => {
     'string:"{}"',
     "string:'c'",
   ])
-  assert.deepEqual(pieces("a.go", "x := `one\ntwo` + 1")[1], ["string:two`", "operator:+", "number:1"])
-  assert.deepEqual(pieces("a.sh", 'echo "$HOME" $PATH # c\nx#y')[0], ['string:"$HOME"', "constant:$PATH", "comment:# c"])
-  assert.deepEqual(pieces("a.sh", "x#y")[0], [])
+  assert.deepEqual(row(pieces("a.go", "x := `one\ntwo` + 1"), 1), ["string:two`", "operator:+", "number:1"])
+  assert.deepEqual(row(pieces("a.sh", 'echo "$HOME" $PATH # c\nx#y'), 0), ['string:"$HOME"', "constant:$PATH", "comment:# c"])
+  assert.deepEqual(row(pieces("a.sh", "x#y"), 0), [])
 })
 
 test("HTML tags and Markdown", () => {
-  assert.deepEqual(pieces("a.html", '<a href="x">&amp; <!-- c --></a>')[0], ["keyword:a", "property:href", 'string:"x"', "constant:&amp;", "comment:<!-- c -->", "keyword:a"])
+  assert.deepEqual(row(pieces("a.html", '<a href="x">&amp; <!-- c --></a>'), 0), ["keyword:a", "property:href", 'string:"x"', "constant:&amp;", "comment:<!-- c -->", "keyword:a"])
   const md = pieces("a.md", "# Title\n- see `code` and [link](url)\n```\nconst x = 1\n```\ntext")
-  assert.deepEqual(md[0], ["keyword:# Title"])
-  assert.deepEqual(md[1], ["operator:-", "string:`code`", "function:[link]", "comment:(url)"])
-  assert.deepEqual(md[3], ["string:const x = 1"])
-  assert.deepEqual(md[5], [])
+  assert.deepEqual(row(md, 0), ["keyword:# Title"])
+  assert.deepEqual(row(md, 1), ["operator:-", "string:`code`", "function:[link]", "comment:(url)"])
+  assert.deepEqual(row(md, 3), ["string:const x = 1"])
+  assert.deepEqual(row(md, 5), [])
 })
 
 test("files of other kinds stay plain", () => {
@@ -165,7 +174,7 @@ test("lexing stops at the view's edge", () => {
   assert.ok(lang)
   const spans = createSpans()
   lex(lang, "a = 1 + 2 + 3 + 4", 0, spans, 6)
-  assert.deepEqual([...spans.data.slice(0, spans.count * 3)], [2, 3, OPERATOR, 4, 5, NUMBER])
+  assert.deepEqual(Array.from(spans.data.subarray(0, spans.count * 3)), [2, 3, OPERATOR, 4, 5, NUMBER])
 })
 
 // ---------------------------------------------------------------------------------------------
@@ -205,11 +214,11 @@ test("after any edit, the states match working them out again from the top", () 
   const typed = ["/*", "*/", "`", "${", "}", "x", '"', "\n", "\n\n", "a\nb\nc"]
   for (let round = 0; round < 400; round++) {
     const line = random(b.lines.length)
-    const col = random((b.lines[line] as string).length + 1)
+    const col = random(b.lines[line].length + 1)
     moveTo(b, { line, col }, false)
     const action = random(10)
     if (action < 6) {
-      insert(b, typed[random(typed.length)] as string)
+      insert(b, typed[random(typed.length)])
     } else if (action < 8) {
       remove(b, -1)
     } else if (action < 9) {
@@ -289,7 +298,7 @@ async function open(files: Record<string, string>, name: string) {
 function colorAt(app: Awaited<ReturnType<typeof open>>, piece: string, shift = 0) {
   const found = app.screen().findIndex((line) => line.includes(piece))
   assert.ok(found >= 0, `"${piece}" is on screen`)
-  const line = app.screen()[found] as string
+  const line = app.screen()[found]
   const x = widthOf(line.slice(0, line.indexOf(piece)))
   return app.cell(x + shift, found)
 }
