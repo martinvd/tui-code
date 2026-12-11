@@ -43,6 +43,8 @@ export interface Colors {
   unfocused: Hex
   /** The row of the file that's open. */
   open: Hex
+  /** Selected text in the file. */
+  selection: Hex
   /** Files and folders git ignores. */
   ignored: Hex
   /** Problems in the status bar. */
@@ -79,6 +81,7 @@ export function defaultColors(): Colors {
     focused: "#2d4f67",
     unfocused: "#393b44",
     open: "#1c1e25",
+    selection: "#223249",
     ignored: "#75797f",
     warning: "#dca561",
     added: "#87a987",

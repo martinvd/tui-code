@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { visibleSlice } from "../src/document.ts"
+import { visibleSlice } from "../src/columns.ts"
 import {
   defaultSettings,
   loadSettings,

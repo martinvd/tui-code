@@ -1,7 +1,7 @@
 # tui-code
 
-A terminal repo viewer. It shows the changed files and a file explorer on the left, and the open
-file or a change's diff on the right.
+A terminal repo viewer and editor. It shows the changed files and a file explorer on the left, and
+the open file or a change's diff on the right.
 
 ```console
 $ npm run dev                 # view the current folder
@@ -15,12 +15,13 @@ $ npm test
 | -------- | ------------------------------------------ | ------------------------------------------------------------- |
 | Anywhere | `Ctrl+P`                                   | Fuzzy-search every file and open one                          |
 | Anywhere | `Ctrl+P` then `>`                          | Run a command, such as Open Settings                          |
-| Anywhere | `[` `]`                                    | Open the previous or next file in the explorer                |
+| Explorer | `[` `]`                                    | Open the previous or next file in the explorer                |
 | Anywhere | `Ctrl+,`                                   | Open the settings file, in terminals that send it             |
 | Anywhere | `Ctrl+P` then `>changes`                   | Go to the changes and show the first one's diff               |
+| Anywhere | `Ctrl+P` then `>save`                      | Save the open file, or Save All                               |
 | Anywhere | `Ctrl+P` then `>pull`, `>push`, `>fetch`   | Pull, Pull with Rebase or Merge, Push, Force Push, Fetch      |
-| Anywhere | `Tab`                                      | Move between the changes, the explorer and the file           |
-| Anywhere | `q`                                        | Quit                                                          |
+| Anywhere | `Tab`                                      | Move between the changes, the explorer and the file. In the file, `Esc` leaves instead |
+| Anywhere | `Ctrl+Q`, `Ctrl+C`, `q` outside the file   | Quit, asking first to save unsaved edits                      |
 | Changes  | `↑` `↓`                                    | Move the highlight and show each file's diff                  |
 | Changes  | `Enter`                                    | Show the diff and focus it                                    |
 | Diff     | `[` `]`                                    | Show the previous or next change's diff                       |
@@ -30,10 +31,34 @@ $ npm test
 | Explorer | `Enter`                                    | Open a folder, or open a file and focus it                    |
 | Explorer | `Backspace`, or `Enter` on `..`            | Show the parent folder                                        |
 | Explorer | `.`                                        | Make the highlighted folder the root, or a file's folder      |
-| File     | `↑` `↓` `PgUp` `PgDn` `Space` `Home` `End` | Scroll                                                        |
-| File     | `Ctrl+D` `Ctrl+U`                          | Scroll half a page down or up                                 |
-| File     | `←` `→`                                    | Pan sideways. Hold `Shift` to pan further                     |
-| File     | `Esc`                                      | Go back to the explorer                                       |
+| File     | Typing, `Enter`, `Backspace`, `Delete`     | Edit. `Enter` keeps the line's indent                         |
+| File     | `↑` `↓` `←` `→` `Home` `End` `PgUp` `PgDn` | Move the cursor. `Ctrl+Home` `Ctrl+End` go to either end      |
+| File     | `Ctrl+←` `Ctrl+→`, or `Alt`                | Move a word. With `Backspace` or `Delete`, delete a word      |
+| File     | `Shift` with any move, or drag             | Select. `Ctrl+A` selects everything                           |
+| File     | `Tab` `Shift+Tab`                          | Indent, or indent and outdent the selected lines              |
+| File     | `Ctrl+C` `Ctrl+X` `Ctrl+V`                 | Copy, cut and paste. `Ctrl+X` with no selection cuts the line |
+| File     | `Ctrl+Z` `Ctrl+Y`                          | Undo and redo. `Ctrl+Shift+Z` redoes too                      |
+| File     | `Ctrl+S`                                   | Save                                                          |
+| File     | `Ctrl+D` `Ctrl+U`                          | Move half a page down or up                                   |
+| File     | `Esc`                                      | Clear the selection, or go back to the explorer               |
+
+## Editing
+
+The open file is editable: click to put the cursor anywhere, and type. A `●` after its name, and
+next to it in the explorer, marks unsaved edits. They stay in memory while you open other files,
+until you save with `Ctrl+S` or quit. Quitting with unsaved edits asks whether to save them all,
+discard them, or stay. A save keeps the file's line breaks, CRLF or LF, and whether it ends with
+one. `Tab` inserts a tab in a file indented with tabs, and spaces to the next stop otherwise.
+
+If something else changes the file while you have unsaved edits, the header says `changed on
+disk`, and `Ctrl+S` warns once before saving over it; press it again to save yours. A file without
+edits follows the disk as before. Binary files, files over 16 MB and diffs are read-only.
+
+`Ctrl+C` copies through the terminal to the system clipboard, where the terminal allows it (OSC 52).
+To paste from the system, use the terminal's own paste, such as `Cmd+V`; `Ctrl+V` pastes what the
+app copied last. `Ctrl+C` without a selection quits, as everywhere else.
+
+## Changes
 
 When the folder is in a git repository, the changes panel above the explorer lists every file
 changed since the last commit, staged or not, with a letter for what happened to it: `M` modified,
@@ -139,6 +164,7 @@ These are the colors `workbench.colors` can change, with their defaults:
 | `focused`     | `#2d4f67` | The row the keys are on, in the part with the focus               |
 | `unfocused`   | `#393b44` | The row the keys are on elsewhere, and resting buttons            |
 | `open`        | `#1c1e25` | The row of the file that's open                                   |
+| `selection`   | `#223249` | Selected text in the file                                         |
 | `ignored`     | `#75797f` | Files and folders git ignores                                     |
 | `warning`     | `#dca561` | Problems in the status bar                                        |
 | `added`       | `#87a987` | Added lines' sign, added files' letter, what's done               |

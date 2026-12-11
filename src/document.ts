@@ -1,7 +1,5 @@
 import { readFileSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
-import { codePointWidth } from "tui"
-import { settings } from "./settings.ts"
 
 /** An open file: its lines, or why it can't be shown. */
 export interface Doc {
@@ -12,6 +10,12 @@ export interface Doc {
   bytes: number
   /** The widest line in columns, roughly: how far the view scrolls sideways. */
   width: number
+  /** The line break the file uses: CRLF when any line ends with one. */
+  eol: "\n" | "\r\n"
+  /** Whether the file ends with a line break. */
+  finalNewline: boolean
+  /** When the file last changed on disk, in milliseconds. */
+  mtime: number
 }
 
 const MAX_BYTES = 16 * 1024 * 1024
@@ -30,10 +34,11 @@ function sizeLabel(bytes: number) {
 }
 
 function read(root: string, path: string): Doc {
-  const doc: Doc = { path, lines: [], notice: "", bytes: 0, width: 0 }
+  const doc: Doc = { path, lines: [], notice: "", bytes: 0, width: 0, eol: "\n", finalNewline: false, mtime: 0 }
   try {
     const stat = statSync(resolve(root, path))
     doc.bytes = stat.size
+    doc.mtime = stat.mtimeMs
     if (!stat.isFile()) {
       doc.notice = "Not a regular file."
       return doc
@@ -50,6 +55,7 @@ function read(root: string, path: string): Doc {
     const lines = buffer.toString("utf8").split("\n")
     if (lines.length > 1 && lines[lines.length - 1] === "") {
       lines.pop()
+      doc.finalNewline = true
     }
     let width = 0
     for (let index = 0; index < lines.length; index++) {
@@ -57,6 +63,7 @@ function read(root: string, path: string): Doc {
       if (line.endsWith("\r")) {
         line = line.slice(0, -1)
         lines[index] = line
+        doc.eol = "\r\n"
       }
       if (line.length > width) {
         width = line.length
@@ -98,45 +105,9 @@ export function describe(doc: Doc) {
   return sizeLabel(doc.bytes)
 }
 
-const PLAIN = /^[\x20-\x7e]*$/
-
-/**
- * The part of a line that shows from column `skip`, at most `columns` wide: tabs expanded to the
- * next stop, control characters shown as `·`, and no wide character split at either edge.
- */
-export function visibleSlice(line: string, skip: number, columns: number): string {
-  if (PLAIN.test(line)) {
-    return line.slice(skip, skip + columns)
-  }
-  let out = ""
-  let column = 0
-  const end = skip + columns
-  for (const char of line) {
-    if (column >= end) {
-      break
-    }
-    const code = char.codePointAt(0) as number
-    if (char === "\t") {
-      const stop = settings.tabSize - (column % settings.tabSize)
-      for (let space = 0; space < stop; space++) {
-        if (column >= skip && column < end) {
-          out += " "
-        }
-        column++
-      }
-      continue
-    }
-    const shown = code < 0x20 || code === 0x7f ? "·" : char
-    const width = code < 0x20 || code === 0x7f ? 1 : codePointWidth(code)
-    if (column >= skip && column + width <= end) {
-      out += shown
-    } else if (column < skip && column + width > skip) {
-      // A wide character cut by the left edge: pad the half that shows.
-      out += " ".repeat(column + width - skip)
-    }
-    column += width
-  }
-  return out
+/** Drops one file from the cache, so it is read again. */
+export function forgetDoc(root: string, path: string) {
+  cache.delete(resolve(root, path))
 }
 
 export function forgetDocs(root: string, folder: string) {

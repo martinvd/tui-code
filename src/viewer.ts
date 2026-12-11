@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
-import { existsSync } from "node:fs"
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
+import { existsSync, statSync, writeFileSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import {
   createTypeahead,
   defaultTheme,
@@ -24,7 +24,28 @@ import {
   truncate,
   widthOf,
 } from "tui"
-import { type Doc, describe, forgetDocs, openDoc, visibleSlice } from "./document.ts"
+import {
+  type Buffer,
+  contents,
+  createBuffer,
+  indent,
+  insert,
+  isDirty,
+  markSaved,
+  move,
+  moveTo,
+  newline,
+  outdent,
+  redo,
+  reload,
+  remove,
+  selectAll,
+  selection,
+  textIn,
+  undo,
+} from "./buffer.ts"
+import { columnOf, indexAt, visibleSlice } from "./columns.ts"
+import { type Doc, describe, forgetDoc, forgetDocs, openDoc } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import {
   type Branch,
@@ -87,6 +108,9 @@ function buildStyles() {
     confirm: { bg: color.overlay, fg: color.text },
     confirmTitle: { bg: color.overlay, fg: color.bright, bold: true },
     confirmHint: { bg: color.overlay, fg: color.muted },
+    dirty: { bg: color.editor, fg: color.modified },
+    selected: { bg: color.selection, fg: color.bright },
+    lineNumber: { bg: color.editor, fg: color.muted },
     toast: { bg: color.overlay, fg: color.text },
     toastTitle: { bg: color.overlay, fg: color.bright, bold: true },
     toastFailed: { bg: color.overlay, fg: color.removed },
@@ -690,9 +714,348 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // Editing: the open file is a buffer with a cursor. Its edits stay in memory until Ctrl+S, also
+  // while another file is open.
+
+  /** Every file opened for editing, by absolute path: clean ones keep their cursor, dirty ones their edits. */
+  const buffers = new Map<string, Buffer>()
+  const BUFFERS_KEPT = 64
+  /** The text area as last drawn, for a click to find a place in: its first cell, size and line numbers' width. */
+  let textArea = { x: 0, y: 0, columns: 0, rows: 0, left: 0 }
+  /** Columns of text in view, for keeping the cursor in sight sideways. */
+  let textRoom = 1
+  /** Whether a press in the text is being dragged into a selection. */
+  let selecting = false
+  /** What Ctrl+C or Ctrl+X took last, and whether it was a whole line, which Ctrl+V puts above the cursor's. */
+  let clipboard = { text: "", line: false }
+  /** The file a save over a newer one on disk has been warned about once: Ctrl+S again saves. */
+  let overwriteArmed = ""
+  /** The frame last drawn, to put text on the system clipboard. */
+  let lastFrame: Frame | null = null
+  /** Whether the "save before quitting?" dialog is open. */
+  let confirmingQuit = false
+
+  function keyOf(path: string) {
+    return resolve(root, path)
+  }
+
+  /** The buffer for a file, read from its document; null when the file can't be edited. */
+  function bufferFor(path: string): Buffer | null {
+    if (!path) {
+      return null
+    }
+    const key = keyOf(path)
+    const doc = openDoc(root, path)
+    const buffer = buffers.get(key)
+    if (doc.notice) {
+      // Gone or unreadable on disk: unsaved edits stay, to save again; a clean buffer goes.
+      if (buffer && isDirty(buffer)) {
+        return buffer
+      }
+      buffers.delete(key)
+      return null
+    }
+    if (!buffer) {
+      const made = createBuffer(doc.lines, doc.eol, doc.finalNewline, doc.mtime)
+      buffers.set(key, made)
+      prune()
+      return made
+    }
+    if (doc.mtime !== buffer.mtime && !isDirty(buffer)) {
+      reload(buffer, doc.lines, doc.eol, doc.finalNewline, doc.mtime)
+    }
+    return buffer
+  }
+
+  /** Forgets the oldest clean buffers past the limit. */
+  function prune() {
+    for (const [key, buffer] of buffers) {
+      if (buffers.size <= BUFFERS_KEPT) {
+        return
+      }
+      if (!isDirty(buffer) && key !== keyOf(openPath)) {
+        buffers.delete(key)
+      }
+    }
+  }
+
+  /** The files with unsaved edits, as absolute paths. */
+  function dirtyFiles() {
+    return [...buffers].filter(([, buffer]) => isDirty(buffer)).map(([key]) => key)
+  }
+
+  /** Whether the file at `key` changed on disk since it was read or saved: "changed", "deleted" or "". */
+  function diskState(key: string, buffer: Buffer) {
+    try {
+      return statSync(key).mtimeMs === buffer.mtime ? "" : "changed"
+    } catch {
+      return "deleted"
+    }
+  }
+
+  /** Writes a buffer to its file. Returns whether it did; says why not in a notice. */
+  function save(key: string): boolean {
+    const buffer = buffers.get(key)
+    if (!buffer) {
+      return false
+    }
+    const name = basename(key)
+    if (diskState(key, buffer) === "changed" && overwriteArmed !== key) {
+      overwriteArmed = key
+      tell(`${name} changed on disk`, "Something else saved it since you opened it. Press Ctrl+S again to save over it with yours.", true)
+      return false
+    }
+    overwriteArmed = ""
+    try {
+      writeFileSync(key, contents(buffer))
+      markSaved(buffer, statSync(key).mtimeMs)
+    } catch (error) {
+      tell(`Can't save ${name}`, (error as Error).message, true)
+      return false
+    }
+    forgetDoc(root, key)
+    tell(`Saved ${name}`, "", false)
+    refreshChanges()
+    return true
+  }
+
+  /** Saves every file with edits. Returns whether all of them saved. */
+  function saveAll() {
+    return dirtyFiles().every((key) => save(key))
+  }
+
+  /** Quits, or asks first while files have unsaved edits. */
+  function requestQuit() {
+    if (dirtyFiles().length > 0) {
+      confirmingQuit = true
+      return
+    }
+    quit()
+  }
+
+  /** Whether the keys go to the open file: it's focused, it's not a diff, and no layer is open. */
+  function editing() {
+    return (
+      !showDiff &&
+      openPath !== "" &&
+      app.focused().startsWith("viewer") &&
+      !quick.open &&
+      !choosing &&
+      !confirmingForce &&
+      !confirmingQuit
+    )
+  }
+
+  /** Scrolls so the cursor is in view, down and across. */
+  function revealCursor(buffer: Buffer) {
+    const { line, col } = buffer.cursor
+    const top = offsets.get(openPath) ?? 0
+    if (line < top) {
+      offsets.set(openPath, line)
+    } else if (line >= top + viewRows) {
+      offsets.set(openPath, line - viewRows + 1)
+    }
+    const x = columnOf(buffer.lines[line] ?? "", col)
+    if (x < across) {
+      across = Math.max(0, x - 4)
+    } else if (x >= across + textRoom) {
+      across = x - textRoom + 5
+    }
+  }
+
+  function copy(text: string, line: boolean) {
+    clipboard = { text, line }
+    lastFrame?.copy(text)
+  }
+
+  /** Copies the selection, or the cursor's line when nothing is selected. Cutting takes it out too. */
+  function copyOrCut(buffer: Buffer, cut: boolean) {
+    const range = selection(buffer)
+    if (range) {
+      copy(textIn(buffer, range[0], range[1]), false)
+      if (cut) {
+        remove(buffer, -1)
+      }
+      return
+    }
+    const line = buffer.cursor.line
+    copy(`${buffer.lines[line] ?? ""}\n`, true)
+    if (!cut) {
+      return
+    }
+    const last = buffer.lines.length - 1
+    if (line < last) {
+      moveTo(buffer, { line, col: 0 }, false)
+      moveTo(buffer, { line: line + 1, col: 0 }, true)
+    } else if (line > 0) {
+      moveTo(buffer, { line: line - 1, col: (buffer.lines[line - 1] ?? "").length }, false)
+      moveTo(buffer, { line, col: (buffer.lines[line] ?? "").length }, true)
+    } else {
+      moveTo(buffer, { line, col: 0 }, false)
+      moveTo(buffer, { line, col: (buffer.lines[line] ?? "").length }, true)
+    }
+    remove(buffer, -1)
+  }
+
+  function paste(buffer: Buffer) {
+    if (!clipboard.text) {
+      return
+    }
+    if (clipboard.line && !selection(buffer)) {
+      // A whole line goes above the cursor's, and the cursor stays on its text.
+      const { line, col } = buffer.cursor
+      moveTo(buffer, { line, col: 0 }, false)
+      insert(buffer, clipboard.text)
+      moveTo(buffer, { line: buffer.cursor.line, col }, false)
+      return
+    }
+    insert(buffer, clipboard.text)
+  }
+
+  /** A key for the open file. True when it took it. */
+  function editKey(key: Key): boolean {
+    const buffer = bufferFor(openPath)
+    if (!buffer) {
+      return false
+    }
+    const shift = key.shift
+    const word = key.ctrl || key.alt
+    let handled = true
+    let reveal = true
+    if (key.name === "char" && !key.ctrl && !key.alt) {
+      insert(buffer, key.text, "type")
+    } else if (key.name === "paste") {
+      insert(buffer, key.text)
+    } else if (key.name === "enter" || key.name === "newline") {
+      newline(buffer)
+    } else if (key.name === "tab") {
+      if (shift) {
+        outdent(buffer)
+      } else {
+        indent(buffer)
+      }
+    } else if (key.name === "backspace") {
+      remove(buffer, -1, word)
+    } else if (key.name === "delete") {
+      remove(buffer, 1, word)
+    } else if (key.name === "left" || key.name === "right") {
+      const motion = word ? (key.name === "left" ? "wordLeft" : "wordRight") : key.name
+      move(buffer, motion, shift)
+    } else if (key.name === "up" || key.name === "down") {
+      move(buffer, key.name, shift)
+    } else if (key.name === "home" || key.name === "end") {
+      move(buffer, key.ctrl ? (key.name === "home" ? "top" : "bottom") : key.name, shift)
+    } else if (key.name === "pageup" || key.name === "pagedown") {
+      move(buffer, key.name === "pageup" ? "up" : "down", shift, Math.max(1, viewRows - 1))
+    } else if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "ctrl+u")) {
+      move(buffer, key.base === "d" ? "down" : "up", false, Math.max(1, Math.floor(viewRows / 2)))
+    } else if (matchesShortcut(key, "ctrl+s")) {
+      save(keyOf(openPath))
+      reveal = false
+    } else if (matchesShortcut(key, "ctrl+z")) {
+      undo(buffer)
+    } else if (matchesShortcut(key, "ctrl+y") || matchesShortcut(key, "ctrl+shift+z")) {
+      redo(buffer)
+    } else if (matchesShortcut(key, "ctrl+a")) {
+      selectAll(buffer)
+    } else if (matchesShortcut(key, "ctrl+c")) {
+      if (!selection(buffer)) {
+        // Without a selection, Ctrl+C quits as it does everywhere else.
+        return false
+      }
+      copyOrCut(buffer, false)
+      reveal = false
+    } else if (matchesShortcut(key, "ctrl+x")) {
+      copyOrCut(buffer, true)
+    } else if (matchesShortcut(key, "ctrl+v")) {
+      paste(buffer)
+    } else if (key.name === "escape" && selection(buffer)) {
+      buffer.anchor = null
+    } else {
+      handled = false
+    }
+    if (handled && reveal) {
+      revealCursor(buffer)
+    }
+    return handled
+  }
+
+  /** The place in the text under a cell of the text area. */
+  function placeAt(buffer: Buffer, x: number, y: number) {
+    const top = offsets.get(openPath) ?? 0
+    const row = Math.max(0, Math.min(y - textArea.y, textArea.rows - 1))
+    const line = Math.min(buffer.lines.length - 1, top + row)
+    const column = Math.max(0, x - textArea.x - textArea.left) + across
+    return { line, col: indexAt(buffer.lines[line] ?? "", column) }
+  }
+
+  const EditArea = definePrimitive({
+    name: "edit-area",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      // The text: a press puts the cursor there, and Shift+press selects to it. The wheel passes
+      // through to the scroll area under it.
+      Text: part("text", {
+        mouse: (key) => {
+          const mouse = key.mouse
+          if (mouse?.action !== "press" || mouse.button !== "left") {
+            return false
+          }
+          const buffer = bufferFor(openPath)
+          if (!buffer) {
+            return false
+          }
+          moveTo(buffer, placeAt(buffer, mouse.x, mouse.y), key.shift)
+          selecting = true
+          app.focus("viewer")
+          return true
+        },
+      }),
+      // While a press drags, the whole screen: the pointer can leave the text and still select.
+      Grab: part("grab", {
+        mouse: (key) => {
+          const mouse = key.mouse
+          if (!mouse || mouse.action.startsWith("scroll-")) {
+            return true
+          }
+          const buffer = bufferFor(openPath)
+          if (mouse.action === "drag" && buffer) {
+            moveTo(buffer, placeAt(buffer, mouse.x, mouse.y), true)
+            revealCursor(buffer)
+            return true
+          }
+          // A release, or anything else: a terminal may miss the release outside its window.
+          selecting = false
+          return true
+        },
+      }),
+    }),
+  })
+
+  function drawEditArea(frame: Frame) {
+    const shown = !showDiff && bufferFor(openPath) !== null
+    if (!shown) {
+      selecting = false
+    }
+    EditArea.Root(frame, { id: "edit-area", agent: "hidden" }, (area) => {
+      if (!shown) {
+        return
+      }
+      EditArea.Text(area, { x: textArea.x, y: textArea.y, columns: Math.max(0, textArea.columns - 1), rows: textArea.rows }, () => {})
+      if (selecting) {
+        EditArea.Grab(area, frame.rect, () => {})
+      }
+    })
+  }
+
   /** What quick open runs when its query starts with `>`. Each returns the part to focus next. */
   const commands = new Map<string, () => string>([
     ["Open Settings", openSettings],
+    ["Save", () => (openPath && buffers.has(keyOf(openPath)) && save(keyOf(openPath)), stay())],
+    ["Save All", () => (saveAll(), stay())],
     ["Show Changes", showChanges],
     ["Pull", () => (runSync("pull"), stay())],
     ["Pull with Rebase", () => (runSync("pull-rebase"), stay())],
@@ -763,6 +1126,11 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const count = quick.results.length
           if (key.name === "escape") {
             hideQuickOpen()
+            return true
+          }
+          if (matchesShortcut(key, "ctrl+c") || matchesShortcut(key, "ctrl+q")) {
+            hideQuickOpen()
+            requestQuit()
             return true
           }
           if (key.name === "enter") {
@@ -870,11 +1238,21 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             app.focus(openSettings())
             return true
           }
-          if (!matchesShortcut(key, "ctrl+p")) {
-            return false
+          if (matchesShortcut(key, "ctrl+p")) {
+            showQuickOpen()
+            return true
           }
-          showQuickOpen()
-          return true
+          if (editing() && editKey(key)) {
+            return true
+          }
+          // Ctrl+C and Ctrl+Q quit, but ask first while files have unsaved edits.
+          if (matchesShortcut(key, "ctrl+q") || matchesShortcut(key, "ctrl+c")) {
+            if (!confirmingQuit) {
+              requestQuit()
+            }
+            return true
+          }
+          return false
         },
         // Keys the focused part didn't take. An open layer keeps its keys from `runApp`'s handler.
         keys: (key) => keys(key),
@@ -1374,6 +1752,69 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Quit with unsaved edits: save them, throw them away, or stay.
+
+  function closeQuit(then: "save" | "discard" | "stay") {
+    confirmingQuit = false
+    focusNext = stay()
+    if (then === "discard" || (then === "save" && saveAll())) {
+      quit()
+    }
+  }
+
+  const QuitConfirm = definePrimitive({
+    name: "quit-confirm",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      Layer: part("layer", {
+        trap: true,
+        keysFirst: (key) => {
+          const letter = key.name === "char" && key.alone ? key.text.toLowerCase() : ""
+          if (key.name === "enter" || letter === "s" || matchesShortcut(key, "ctrl+s")) {
+            closeQuit("save")
+          } else if (letter === "d") {
+            closeQuit("discard")
+          } else if (key.name === "escape" || letter === "c") {
+            closeQuit("stay")
+          }
+          // Nothing else reaches the screen behind it while it's open.
+          return true
+        },
+      }),
+    }),
+  })
+
+  function drawQuitConfirm(frame: Frame) {
+    const dirty = confirmingQuit ? dirtyFiles() : []
+    const names = dirty.map((key) => basename(key))
+    const listed = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ")
+    const width = Math.min(frame.rect.columns - 4, 62)
+    const detail = wrap(`${names.length === 1 ? "1 file has" : `${names.length} files have`} unsaved changes: ${listed}.`, width - 6)
+    const box: Rect = {
+      x: Math.floor((frame.rect.columns - width) / 2),
+      y: Math.max(1, Math.floor(frame.rect.rows / 3) - 3),
+      columns: width,
+      rows: detail.length + 6,
+    }
+    QuitConfirm.Root(frame, { id: "quit-confirm", label: "Unsaved changes", agent: "hidden" }, (root) => {
+      if (!confirmingQuit) {
+        return
+      }
+      QuitConfirm.Layer(root, box, () => {
+        paint(frame, box, style.confirm)
+        text(frame, box.x + 3, box.y + 1, truncate("Save before quitting?", box.columns - 6), style.confirmTitle)
+        detail.forEach((line, row) => {
+          text(frame, box.x + 3, box.y + 3 + row, line, style.confirm)
+        })
+        const hint = "Enter save all   d discard   Esc cancel"
+        text(frame, box.x + 3, box.y + box.rows - 2, truncate(hint, box.columns - 6), style.confirmHint)
+      })
+    })
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Explorer
 
   function drawExplorer(frame: Frame, rect: Rect) {
@@ -1484,10 +1925,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             const arrow = dim ? ground : mergeStyles(ground, { fg: color.muted })
             text(frame, body.x + indent, y, expanded.includes(row.value) ? "▾" : "▸", arrow)
           }
-          const name = truncate(row.label, Math.max(0, body.columns - indent - 3))
+          const edited = buffers.get(keyOf(row.value))
+          const dirty = edited !== undefined && isDirty(edited) && body.columns > indent + 6
+          const name = truncate(row.label, Math.max(0, body.columns - indent - (dirty ? 5 : 3)))
           const opened: StyleInput = dim ? { bold: true } : { fg: color.bright, bold: true }
           const nameStyle = row.value === openPath && !showDiff ? mergeStyles(ground, opened) : ground
           text(frame, body.x + indent + 2, y, name, nameStyle)
+          if (dirty) {
+            text(frame, body.x + body.columns - 2, y, "●", mergeStyles(ground, { fg: color.modified }))
+          }
         }
       },
     )
@@ -1507,11 +1953,17 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
 
     const doc: Doc | null = openPath ? openDoc(root, openPath) : null
+    const buffer = bufferFor(openPath)
 
     if (doc) {
       const slash = openPath.lastIndexOf("/")
       const name = openPath.slice(slash + 1)
-      const x = text(frame, header.x + 2, header.y, truncate(name, header.columns - 4), style.tab)
+      let x = text(frame, header.x + 2, header.y, truncate(name, header.columns - 4), style.tab)
+      if (buffer && isDirty(buffer)) {
+        const disk = diskState(keyOf(openPath), buffer)
+        const mark = disk === "deleted" ? "● deleted on disk" : disk === "changed" ? "● changed on disk" : "●"
+        x = text(frame, x + 1, header.y, truncate(mark, Math.max(0, header.x + header.columns - x - 2)), style.dirty)
+      }
       if (slash > 0) {
         const room = header.x + header.columns - (x + 3)
         if (room > 3) {
@@ -1520,7 +1972,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       }
     }
 
-    const lines = doc?.lines ?? []
+    const lines = buffer?.lines ?? doc?.lines ?? []
+    const focused = app.focused().startsWith("viewer")
     ScrollArea.Root(
       frame,
       {
@@ -1543,7 +1996,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             text(frame, x + 2, y + 1, truncate(hint, columns - 2), style.notice)
             return
           }
-          if (doc.notice) {
+          if (doc.notice && !buffer) {
             const missingSettings = openPath === settingsFile && !existsSync(openPath)
             const notice = missingSettings ? SETTINGS_HINT : [doc.notice]
             notice.forEach((line, row) => {
@@ -1555,13 +2008,41 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           }
           const gutter = Math.max(3, String(lines.length).length) + 2
           const room = Math.max(0, columns - gutter - 1)
+          textArea = { x, y, columns, rows, left: gutter + 1 }
+          textRoom = Math.max(1, room)
           const offset = viewport.api.offset()
+          const range = buffer ? selection(buffer) : null
+          const cursorLine = buffer?.cursor.line ?? -1
           for (let row = 0; row < rows && offset + row < lines.length; row++) {
-            const number = String(offset + row + 1)
-            text(frame, x + gutter - 1 - number.length, y + row, number, style.gutter)
-            const line = visibleSlice(lines[offset + row] as string, across, room)
+            const index = offset + row
+            const number = String(index + 1)
+            text(frame, x + gutter - 1 - number.length, y + row, number, index === cursorLine ? style.lineNumber : style.gutter)
+            const full = lines[index] as string
+            const line = visibleSlice(full, across, room)
             if (line) {
               text(frame, x + gutter + 1, y + row, line, style.editor, viewport.rect)
+            }
+            if (range && index >= range[0].line && index <= range[1].line) {
+              // The selected columns of this line, and one more for its line break when the selection goes on.
+              const from = index === range[0].line ? columnOf(full, range[0].col) : 0
+              const to = index === range[1].line ? columnOf(full, range[1].col) : columnOf(full, full.length) + 1
+              const start = Math.max(from, across)
+              const end = Math.min(to, across + room)
+              if (end > start) {
+                const cellX = x + gutter + 1 + start - across
+                paint(frame, { x: cellX, y: y + row, columns: end - start, rows: 1 }, style.selected)
+                const shown = visibleSlice(full, start, end - start)
+                if (shown) {
+                  text(frame, cellX, y + row, shown, style.selected, viewport.rect)
+                }
+              }
+            }
+          }
+          if (buffer && focused) {
+            const { line, col } = buffer.cursor
+            const cellX = x + gutter + 1 + columnOf(lines[line] ?? "", col) - across
+            if (line >= offset && line < offset + rows && cellX >= x + gutter + 1 && cellX < x + gutter + 1 + room) {
+              frame.cursor = { x: cellX, y: y + line - offset }
             }
           }
         }),
@@ -1672,7 +2153,16 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
     const focused = app.focused()
     const inViewer = focused.startsWith("viewer")
-    const hints: [string, string][] = inViewer
+    const editable = inViewer && !showDiff && bufferFor(openPath) !== null
+    const hints: [string, string][] = editable
+      ? [
+          ["Ctrl+S", "save"],
+          ["Ctrl+Z", "undo"],
+          ["Esc", "explorer"],
+          ["Ctrl+P", "open"],
+          ["Ctrl+Q", "quit"],
+        ]
+      : inViewer
       ? [
           ["↑↓ PgUp PgDn", "scroll"],
           ["←→", "pan"],
@@ -1698,30 +2188,53 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           ["Ctrl+P", "open"],
           ["q", "quit"],
         ]
+    const info = statusInfo()
     let x = rect.x + 1
     for (const [keys, what] of hints) {
       const width = widthOf(keys) + 1 + widthOf(what) + 3
-      if (x + width > rect.x + rect.columns - 24) {
+      if (x + width > rect.x + rect.columns - Math.max(24, widthOf(info) + 3)) {
         break
       }
       x = text(frame, x, rect.y, keys, style.statusKey)
       x = text(frame, x + 1, rect.y, what, style.status) + 3
     }
+    if (info) {
+      text(frame, rect.x + rect.columns - widthOf(info) - 1, rect.y, info, style.status)
+    }
+  }
+
+  /** The status bar's right side: where the cursor or view is in the open file or diff. */
+  function statusInfo() {
     if (openPath && showDiff) {
       const diff = diffFor(openPath)
       const offset = offsets.get(scrollKey()) ?? 0
-      const info = diff
+      return diff
         ? `+${diff.added} −${diff.removed} · Ln ${Math.min(offset + 1, diff.rows.length)}/${diff.rows.length}${across ? ` · Col ${across + 1}` : ""}`
         : "No changes"
-      text(frame, rect.x + rect.columns - widthOf(info) - 1, rect.y, info, style.status)
-    } else if (openPath) {
+    }
+    const buffer = bufferFor(openPath)
+    if (buffer) {
+      const { line, col } = buffer.cursor
+      const range = selection(buffer)
+      let count = 0
+      if (range) {
+        // Counted without joining the text: a whole large file can be selected.
+        for (let at = range[0].line; at <= range[1].line; at++) {
+          const end = at === range[1].line ? range[1].col : (buffer.lines[at] ?? "").length + 1
+          count += end - (at === range[0].line ? range[0].col : 0)
+        }
+      }
+      const chosen = range ? `${count} selected · ` : ""
+      return `${chosen}Ln ${line + 1}/${buffer.lines.length} · Col ${columnOf(buffer.lines[line] ?? "", col) + 1}`
+    }
+    if (openPath) {
       const doc = openDoc(root, openPath)
       const offset = offsets.get(openPath) ?? 0
-      const info = doc.notice
+      return doc.notice
         ? describe(doc)
         : `Ln ${Math.min(offset + 1, doc.lines.length)}/${doc.lines.length}${across ? ` · Col ${across + 1}` : ""} · ${describe(doc)}`
-      text(frame, rect.x + rect.columns - widthOf(info) - 1, rect.y, info, style.status)
     }
+    return ""
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -1831,7 +2344,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     Shell.Root(frame, { id: "shell", agent: "hidden" }, (shell) =>
       Shell.Screen(shell, frame.rect, () => drawScreen(frame)),
     )
-    if (focusNext && !quick.open && !confirmingForce && !choosing) {
+    lastFrame = frame
+    if (focusNext && !quick.open && !confirmingForce && !choosing && !confirmingQuit) {
       app.focus(focusNext)
       focusNext = ""
     }
@@ -1850,8 +2364,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     drawViewer(frame, viewer)
     drawStatus(frame, status)
     drawResize(frame, main, divider)
+    drawEditArea(frame)
     drawNotice(frame, main)
     drawForceConfirm(frame)
+    drawQuitConfirm(frame)
     drawPullChoice(frame)
     if (quick.open) {
       drawQuickOpen(frame)
@@ -1863,7 +2379,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       return true
     }
     if (key.name === "char" && key.alone && (key.text === "q" || key.text === "Q")) {
-      quit()
+      requestQuit()
       return true
     }
     if (key.name === "char" && key.text === "]") {

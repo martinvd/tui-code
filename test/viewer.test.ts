@@ -130,7 +130,8 @@ test("a click opens a file and the wheel scrolls it", async () => {
   app.type("src/viewer.ts")
   app.press("enter")
   app.wheel(60, 10, "down")
-  assert.doesNotMatch(app.screen().at(-1) ?? "", /Ln 1\//)
+  // The wheel scrolls the view; the cursor stays on line 1.
+  assert.doesNotMatch(app.screen()[2] ?? "", /│ +1  /)
 })
 
 test("quick open finds and opens a file", async () => {
@@ -160,6 +161,8 @@ test("] steps to the next file and q quits", async () => {
   app.press("backspace")
   app.type("README")
   app.press("enter")
+  // In the file, ] is typed; from the explorer it steps.
+  app.press("escape")
   app.press("]")
   assert.doesNotMatch(app.screen()[0] ?? "", /README/)
   app.press("q")
