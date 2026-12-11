@@ -1,5 +1,6 @@
 import { carry, columnOf, indexAt } from "./columns.ts"
 import { settings } from "./settings.ts"
+import { type Syntax, shiftStates } from "./syntax.ts"
 
 /** A place in a file: a line, and a UTF-16 index into it. */
 export interface Pos {
@@ -43,6 +44,8 @@ export interface Buffer {
   savedId: number
   /** The file's modification time when it was read or saved, to tell when something else changes it. */
   mtime: number
+  /** Where each line starts for the highlighter, made when the file is first drawn; edits shift it. */
+  syntax: Syntax | null
 }
 
 let nextId = 1
@@ -64,6 +67,7 @@ export function createBuffer(lines: string[], eol: "\n" | "\r\n", finalNewline: 
     redo: [],
     savedId: 0,
     mtime,
+    syntax: null,
   }
 }
 
@@ -91,6 +95,7 @@ export function reload(buffer: Buffer, lines: string[], eol: "\n" | "\r\n", fina
   buffer.undo = []
   buffer.redo = []
   buffer.savedId = 0
+  buffer.syntax = null
   buffer.cursor = clamp(buffer, buffer.cursor)
   buffer.anchor = buffer.anchor ? clamp(buffer, buffer.anchor) : null
 }
@@ -185,6 +190,7 @@ function replace(buffer: Buffer, from: Pos, to: Pos, text: string): Pos {
     carry(before, parts[0] as string, from.col, to.col - from.col, text)
   }
   const count = to.line - from.line + 1
+  shiftStates(buffer.syntax, from.line, count, parts.length)
   if (parts.length < 10000) {
     buffer.lines.splice(from.line, count, ...parts)
   } else {

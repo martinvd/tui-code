@@ -44,7 +44,7 @@ import {
   textIn,
   undo,
 } from "./buffer.ts"
-import { columnOf, indexAt, visibleSlice } from "./columns.ts"
+import { columnOf, indexAt, spansToColumns, visibleSlice } from "./columns.ts"
 import { type Doc, describe, forgetDoc, forgetDocs, openDoc } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import {
@@ -61,6 +61,7 @@ import {
 } from "./git.ts"
 import { fuzzyFind } from "./fuzzy.ts"
 import {
+  type Hex,
   loadSettings,
   SIDEBAR_MAX,
   SIDEBAR_MIN,
@@ -70,6 +71,19 @@ import {
   useSettings,
   watchSettings,
 } from "./settings.ts"
+import {
+  advance,
+  COMMENT,
+  createSpans,
+  createSyntax,
+  KINDS,
+  type Lang,
+  languageOf,
+  lex,
+  MAX_LINE,
+  type Spans,
+  type Syntax,
+} from "./syntax.ts"
 import { watchFolders } from "./watch.ts"
 
 // Colors come from the settings: one page, one raised sidebar, one overlay, greys for text, one accent.
@@ -150,6 +164,61 @@ function buildTheme(): Theme {
 }
 
 export const theme: Theme = buildTheme()
+
+/** The setting that colors each kind of text the highlighter finds, by its number. */
+const SYNTAX_COLORS = ["text", "comment", "keyword", "string", "number", "function", "type", "constant", "property", "operator"] as const
+
+/** The style of each kind of text on a background, by kind: looked up once a frame, not once a cell. */
+function syntaxStyles(frame: Frame, bg: Hex): number[] {
+  const ids: number[] = []
+  for (let kind = 0; kind < KINDS; kind++) {
+    ids.push(frame.styles.style({ bg, fg: color[SYNTAX_COLORS[kind] as (typeof SYNTAX_COLORS)[number]], italic: kind === COMMENT }))
+  }
+  return ids
+}
+
+/** How long a frame may spend lexing toward the lines on screen before it draws them roughly. */
+const FRAME_LEX_MS = 4
+/** How long each step that lexes a large file in the background may take before keys get a turn. */
+const IDLE_LEX_MS = 12
+
+/** The pieces of one line, filled again for every line drawn. */
+const spans: Spans = createSpans()
+
+/**
+ * Colors what `lex` found on one drawn line, by setting the style of the cells it covers: the
+ * text is already written, so this costs a store per colored cell. `left` is the screen column of
+ * display column `across`; cells from column `from` to `to` are selected and take `chosen`.
+ */
+function colorLine(frame: Frame, line: string, y: number, left: number, across: number, room: number, ids: number[], from = 0, to = 0, chosen: number[] = ids) {
+  const count = spans.count
+  if (count === 0) {
+    return
+  }
+  const data = spans.data
+  spansToColumns(line, data, count)
+  const cells = frame.cells
+  if (y < 0 || y >= cells.rows) {
+    return
+  }
+  const styles = cells.styles
+  const rowStart = y * cells.columns
+  const right = Math.min(across + room, cells.columns - left + across)
+  for (let span = 0; span < count; span++) {
+    const start = Math.max(data[span * 3] as number, across)
+    const end = Math.min(data[span * 3 + 1] as number, right)
+    const kind = data[span * 3 + 2] as number
+    for (let column = start; column < end; column++) {
+      styles[rowStart + left + column - across] = (column >= from && column < to ? chosen[kind] : ids[kind]) as number
+    }
+  }
+}
+
+/** Lexes one line for drawing, only as far as the view's right edge reaches into it. */
+function lexShown(lang: Lang, line: string, state: number, across: number, room: number) {
+  const stop = line.length > 2000 ? indexAt(line, across + room) + 2 : line.length
+  lex(lang, line, state, spans, stop)
+}
 
 /** Draws with the colors in the settings from now on. The objects stay the same, so `runApp` keeps its theme. */
 export function restyle() {
@@ -766,6 +835,37 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       reload(buffer, doc.lines, doc.eol, doc.finalNewline, doc.mtime)
     }
     return buffer
+  }
+
+  /** The highlighter's states for a buffer, or null when its file's language isn't known. */
+  function syntaxOf(buffer: Buffer, path: string): Syntax | null {
+    if (!buffer.syntax) {
+      const lang = languageOf(path)
+      buffer.syntax = lang ? createSyntax(lang) : null
+    }
+    return buffer.syntax
+  }
+
+  let lexTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** Lexes the open file toward the lines on screen in steps, between keys, and draws again once there. */
+  function lexLater() {
+    if (lexTimer) {
+      return
+    }
+    lexTimer = setTimeout(function step() {
+      lexTimer = undefined
+      const buffer = showDiff ? undefined : buffers.get(keyOf(openPath))
+      if (!buffer?.syntax) {
+        return
+      }
+      const target = (offsets.get(openPath) ?? 0) + viewRows
+      if (advance(buffer.syntax, buffer.lines, target, Date.now() + IDLE_LEX_MS)) {
+        app.redraw()
+      } else {
+        lexTimer = setTimeout(step, 0)
+      }
+    }, 0)
   }
 
   /** Forgets the oldest clean buffers past the limit. */
@@ -2013,6 +2113,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const offset = viewport.api.offset()
           const range = buffer ? selection(buffer) : null
           const cursorLine = buffer?.cursor.line ?? -1
+          const syntax = buffer ? syntaxOf(buffer, openPath) : null
+          const ids = syntax ? syntaxStyles(frame, color.editor) : null
+          const chosen = syntax ? syntaxStyles(frame, color.selection) : null
+          // The lines on screen need the state each starts in; a large file gets there a slice at a time.
+          if (syntax && !advance(syntax, lines, offset + rows, Date.now() + FRAME_LEX_MS)) {
+            lexLater()
+          }
+          let rough = 0
           for (let row = 0; row < rows && offset + row < lines.length; row++) {
             const index = offset + row
             const number = String(index + 1)
@@ -2022,10 +2130,12 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             if (line) {
               text(frame, x + gutter + 1, y + row, line, style.editor, viewport.rect)
             }
+            let from = 0
+            let to = 0
             if (range && index >= range[0].line && index <= range[1].line) {
               // The selected columns of this line, and one more for its line break when the selection goes on.
-              const from = index === range[0].line ? columnOf(full, range[0].col) : 0
-              const to = index === range[1].line ? columnOf(full, range[1].col) : columnOf(full, full.length) + 1
+              from = index === range[0].line ? columnOf(full, range[0].col) : 0
+              to = index === range[1].line ? columnOf(full, range[1].col) : columnOf(full, full.length) + 1
               const start = Math.max(from, across)
               const end = Math.min(to, across + room)
               if (end > start) {
@@ -2035,6 +2145,17 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
                 if (shown) {
                   text(frame, cellX, y + row, shown, style.selected, viewport.rect)
                 }
+              }
+            }
+            if (syntax && ids && chosen) {
+              // Past what's worked out, each line starts where the one above it left off, from a guess.
+              const state = index < syntax.valid ? (syntax.states[index] as number) : rough
+              if (line) {
+                lexShown(syntax.lang, full, state, across, room)
+                colorLine(frame, full, y + row, x + gutter + 1, across, room, ids, from, to, chosen)
+              }
+              if (index + 1 >= syntax.valid) {
+                rough = lex(syntax.lang, full, state, null)
               }
             }
           }
@@ -2099,6 +2220,28 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
           const textX = signX + 2
           const textRoom = Math.max(0, x + columns - textX - 1)
           const offset = viewport.api.offset()
+          // Old and new lines each carry their own state, from the start of the hunk on screen.
+          const lang = languageOf(openPath)
+          let oldState = 0
+          let newState = 0
+          if (lang) {
+            let start = offset
+            while (start > 0 && offset - start < 2000 && (rows[start] as (typeof rows)[number]).kind !== "hunk") start--
+            for (let index = start; index < offset; index++) {
+              const row = rows[index] as (typeof rows)[number]
+              if (row.kind === "hunk") {
+                oldState = 0
+                newState = 0
+              } else if (row.kind === "same") {
+                oldState = newState = lex(lang, row.text, newState, null)
+              } else if (row.kind === "add") {
+                newState = lex(lang, row.text, newState, null)
+              } else if (row.kind === "del") {
+                oldState = lex(lang, row.text, oldState, null)
+              }
+            }
+          }
+          const syntaxOn = lang ? { add: syntaxStyles(frame, color.addedLine), del: syntaxStyles(frame, color.removedLine), same: syntaxStyles(frame, color.editor) } : null
           for (let index = 0; index < height && offset + index < rows.length; index++) {
             const row = rows[offset + index] as (typeof rows)[number]
             const lineY = y + index
@@ -2132,6 +2275,20 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             const shown = visibleSlice(row.text, across, textRoom)
             if (shown) {
               text(frame, textX, lineY, shown, ground, viewport.rect)
+            }
+            if (lang && syntaxOn) {
+              const state = row.kind === "del" ? oldState : newState
+              if (shown) {
+                lexShown(lang, row.text, state, across, textRoom)
+                colorLine(frame, row.text, lineY, textX, across, textRoom, syntaxOn[row.kind])
+              }
+              const next = row.text.length > MAX_LINE ? state : lex(lang, row.text, state, null)
+              if (row.kind !== "del") {
+                newState = next
+              }
+              if (row.kind !== "add") {
+                oldState = next
+              }
             }
           }
         }),
@@ -2465,6 +2622,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       clearTimeout(noticeTimer)
       watcher.close()
       stopSettings()
+      clearTimeout(lexTimer)
     },
   }
 }

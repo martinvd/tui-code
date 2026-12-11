@@ -234,3 +234,33 @@ export function visibleSlice(line: string, skip: number, columns: number): strin
   }
   return out
 }
+
+/**
+ * Turns the UTF-16 indexes in `data`, `count` triples of start, end and kind in order along the
+ * line, into the display columns they start at, in place: one walk along the line for all of them.
+ */
+export function spansToColumns(line: string, data: Int32Array, count: number) {
+  if (count === 0) {
+    return
+  }
+  const known = metrics(line)
+  if (known ? known.plain : PLAIN.test(line)) {
+    return
+  }
+  const first = data[0] as number
+  const at = known ? floor(known.indexes, first) : 0
+  let index = known ? (known.indexes[at] as number) : 0
+  let column = known ? (known.columns[at] as number) : 0
+  for (let span = 0; span < count; span++) {
+    for (let side = 0; side < 2; side++) {
+      const slot = span * 3 + side
+      const target = data[slot] as number
+      while (index < target && index < line.length) {
+        const code = line.codePointAt(index) as number
+        column += widthAt(code, column)
+        index += code > 0xffff ? 2 : 1
+      }
+      data[slot] = column
+    }
+  }
+}

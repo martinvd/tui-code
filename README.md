@@ -58,6 +58,24 @@ edits follows the disk as before. Binary files, files over 16 MB and diffs are r
 To paste from the system, use the terminal's own paste, such as `Cmd+V`; `Ctrl+V` pastes what the
 app copied last. `Ctrl+C` without a selection quits, as everywhere else.
 
+## Syntax highlighting
+
+The open file and diffs are colored by what each piece of code is: keywords, strings, numbers,
+comments, functions, types, constants, keys and operators. The language comes from the file's name:
+
+TypeScript and JavaScript, JSON, CSS, SCSS and Less, HTML, XML, SVG and Vue, Markdown, Python, Go,
+Rust, C and C++, Java, Kotlin and Scala, C#, Swift, Ruby, Lua, shell scripts, YAML, TOML and INI,
+SQL, Dockerfiles, Makefiles and patches. Other files stay plain.
+
+It stays out of the way of typing and scrolling. Only the lines on screen are colored, each time
+they're drawn, and only as far as the view reaches into them: a screen of code takes tens of
+microseconds. What carries from one line to the next, such as an open block comment or string, is
+kept for every line, so a line is never lexed again to color the one below it. An edit takes that
+back only from the edited line down to where the lines come out as before, so typing `/*` at the
+top of a long file recolors what it should, and closing it takes the rest back at once. A large
+file is worked through a few milliseconds at a time between keys, and lines over 20,000 characters
+stay plain. The colors are in `workbench.colors`, below.
+
 ## Changes
 
 When the folder is in a git repository, the changes panel above the explorer lists every file
@@ -175,6 +193,15 @@ These are the colors `workbench.colors` can change, with their defaults:
 | `modified`    | `#dca561` | Modified files' letter                                            |
 | `renamed`     | `#7aa89f` | Renamed and untracked files' letter                               |
 | `conflict`    | `#c34043` | Conflicted files' letter                                          |
+| `comment`     | `#737c73` | Comments in code, in italics                                      |
+| `keyword`     | `#8992a7` | Keywords, HTML tags and Markdown headings                         |
+| `string`      | `#8a9a7b` | Strings, regular expressions and Markdown code                    |
+| `number`      | `#a292a3` | Numbers                                                           |
+| `function`    | `#8ba4b0` | Functions where they're called or declared, and Markdown links    |
+| `type`        | `#8ea4a2` | Types and classes                                                 |
+| `constant`    | `#b6927b` | `true`, `null`, names in capitals, HTML entities                  |
+| `property`    | `#c4b28a` | Keys in JSON, YAML, TOML and CSS, and HTML attributes             |
+| `operator`    | `#c4746e` | Operators, such as `=` and `=>`                                   |
 
 To open the settings file in the viewer, press `Ctrl+P`, type `>settings` and press `Enter`. The
 explorer stays where it was. In kitty, Ghostty and WezTerm, `Ctrl+,` opens it too; most other

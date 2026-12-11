@@ -65,6 +65,24 @@ export interface Colors {
   renamed: Hex
   /** Conflicted files' letter. */
   conflict: Hex
+  /** Comments in code. */
+  comment: Hex
+  /** Keywords, HTML tags and Markdown headings. */
+  keyword: Hex
+  /** Strings, regular expressions and Markdown code. */
+  string: Hex
+  /** Numbers. */
+  number: Hex
+  /** Functions where they are called or declared, and Markdown links. */
+  function: Hex
+  /** Types and classes. */
+  type: Hex
+  /** Constants: `true`, `null`, names in capitals, entities. */
+  constant: Hex
+  /** Keys in JSON, YAML, TOML and CSS, and HTML attributes. */
+  property: Hex
+  /** Operators, such as `=` and `=>`. */
+  operator: Hex
 }
 
 export function defaultColors(): Colors {
@@ -92,6 +110,15 @@ export function defaultColors(): Colors {
     modified: "#dca561",
     renamed: "#7aa89f",
     conflict: "#c34043",
+    comment: "#737c73",
+    keyword: "#8992a7",
+    string: "#8a9a7b",
+    number: "#a292a3",
+    function: "#8ba4b0",
+    type: "#8ea4a2",
+    constant: "#b6927b",
+    property: "#c4b28a",
+    operator: "#c4746e",
   }
 }
 

@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { after, test } from "node:test"
 import { createTestApp } from "tui"
 import { parseBranch, parseDiff, parsePullMode, parseStatus } from "../src/git.ts"
+import { settings } from "../src/settings.ts"
 import { createViewer, theme } from "../src/viewer.ts"
 
 // The git the app runs must not read the user's own config, such as pull.rebase, or ask who they are.
@@ -509,4 +510,24 @@ test("a unified diff becomes rows with line numbers", () => {
   ])
   assert.equal(diff.added, 1)
   assert.equal(diff.removed, 1)
+})
+
+test("a diff is drawn in syntax colors, on each line's own background, carrying comments over lines", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tui-code-changes-"))
+  writeFileSync(join(root, "a.ts"), "/* start\nold */\nconst a = 1\n")
+  git(root, "init", "-q", "-b", "main")
+  git(root, "add", ".")
+  git(root, "commit", "-q", "-m", "first")
+  writeFileSync(join(root, "a.ts"), "/* start\nnew */\nconst a = 2\n")
+  const { app } = await start(root)
+  const row = sidebar(app).findIndex((line) => line.includes("a.ts"))
+  app.click(4, row)
+  const removed = app.find("old */")
+  assert.ok(removed)
+  assert.equal(app.cell(removed.x, removed.y).fg, settings.colors.comment)
+  assert.equal(app.cell(removed.x, removed.y).bg, settings.colors.removedLine)
+  const added = app.find("const a = 2")
+  assert.ok(added)
+  assert.equal(app.cell(added.x, added.y).fg, settings.colors.keyword)
+  assert.equal(app.cell(added.x, added.y).bg, settings.colors.addedLine)
 })
