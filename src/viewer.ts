@@ -44,7 +44,7 @@ import {
   textIn,
   undo,
 } from "./buffer.ts"
-import { columnOf, indexAt, spansToColumns, visibleSlice } from "./columns.ts"
+import { columnOf, createWrapped, indexAt, rowOf, rowStart, spansToColumns, visibleSlice, wrapLine } from "./columns.ts"
 import { type Doc, describe, forgetDoc, forgetDocs, openDoc } from "./document.ts"
 import { createFileTree, listAllFiles } from "./file-tree.ts"
 import {
@@ -186,27 +186,27 @@ const IDLE_LEX_MS = 12
 const spans: Spans = createSpans()
 
 /**
- * Colors what `lex` found on one drawn line, by setting the style of the cells it covers: the
- * text is already written, so this costs a store per colored cell. `left` is the screen column of
- * display column `across`; cells from column `from` to `to` are selected and take `chosen`.
+ * Colors what `lex` found on one drawn row, by setting the style of the cells it covers: the text
+ * is already written, so this costs a store per colored cell. The spans must be in display
+ * columns, from `spansToColumns`. `left` is the screen column of display column `across`, and
+ * `room` columns show; cells from column `from` to `to` are selected and take `chosen`.
  */
-function colorLine(frame: Frame, line: string, y: number, left: number, across: number, room: number, ids: number[], from = 0, to = 0, chosen: number[] = ids) {
+function colorRow(frame: Frame, y: number, left: number, across: number, room: number, ids: number[], from = 0, to = 0, chosen: number[] = ids) {
   const count = spans.count
-  if (count === 0) {
+  const cells = frame.cells
+  if (count === 0 || y < 0 || y >= cells.rows) {
     return
   }
   const data = spans.data
-  spansToColumns(line, data, count)
-  const cells = frame.cells
-  if (y < 0 || y >= cells.rows) {
-    return
-  }
   const styles = cells.styles
   const rowStart = y * cells.columns
   const right = Math.min(across + room, cells.columns - left + across)
   for (let span = 0; span < count; span++) {
     const start = Math.max(data[span * 3] as number, across)
     const end = Math.min(data[span * 3 + 1] as number, right)
+    if (end <= start) {
+      continue
+    }
     const kind = data[span * 3 + 2] as number
     for (let column = start; column < end; column++) {
       styles[rowStart + left + column - across] = (column >= from && column < to ? chosen[kind] : ids[kind]) as number
@@ -214,10 +214,14 @@ function colorLine(frame: Frame, line: string, y: number, left: number, across: 
   }
 }
 
-/** Lexes one line for drawing, only as far as the view's right edge reaches into it. */
+/**
+ * Lexes one line for drawing, only as far as the view's right edge reaches into it, and turns what
+ * it found into display columns for `colorRow`.
+ */
 function lexShown(lang: Lang, line: string, state: number, across: number, room: number) {
-  const stop = line.length > 2000 ? indexAt(line, across + room) + 2 : line.length
+  const stop = line.length > 2000 ? Math.min(line.length, indexAt(line, across + room) + 2) : line.length
   lex(lang, line, state, spans, stop)
+  spansToColumns(line, spans.data, spans.count)
 }
 
 /** Draws with the colors in the settings from now on. The objects stay the same, so `runApp` keeps its theme. */
@@ -287,6 +291,19 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   let across = 0
   /** The viewer's last height, for half-page jumps. */
   let viewRows = 1
+  /** Whether long lines wrap onto more rows, instead of running past the right edge. Alt+Z turns it. */
+  let wrapping = settings.wordWrap
+  /** The setting as last read, so saving the file changes `wrapping` only when the setting changed. */
+  let wrapSetting = settings.wordWrap
+  /**
+   * While lines wrap, the first row in view of the top line, by the same keys as `offsets`: a line
+   * taller than the view still scrolls a row at a time.
+   */
+  const subrows = new Map<string, number>()
+  /** The width lines wrap to, as last drawn. */
+  let wrapWidth = 80
+  /** One line's rows, measured again for each line drawn or stepped over. */
+  const wrapped = createWrapped()
 
   /** The changed files, or null outside a git repository and before git has answered. */
   let changes: Change[] | null = null
@@ -406,6 +423,265 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   refreshChanges()
   const poll = setInterval(refreshChanges, CHANGES_POLL_MS)
 
+  // ---------------------------------------------------------------------------------------------
+  // Wrapping: with it on, a line takes as many rows as it needs, and the view scrolls by rows.
+  // Only the lines on screen, or stepped over, are measured: a large file costs what a small one does.
+
+  /** A place in what the viewer shows: a line, and which of its rows. */
+  interface Spot {
+    line: number
+    row: number
+  }
+
+  /** What the viewer shows, line by line: the file's lines, or the diff's rows, whose code alone wraps. */
+  interface Shown {
+    total: number
+    text: (index: number) => string | null
+  }
+
+  function shown(): Shown {
+    if (showDiff) {
+      const rows = diffFor(openPath)?.rows ?? []
+      return {
+        total: rows.length,
+        text: (index) => {
+          const row = rows[index]
+          return row && row.kind !== "hunk" && row.kind !== "note" ? row.text : null
+        },
+      }
+    }
+    const lines = bufferFor(openPath)?.lines ?? (openPath ? openDoc(root, openPath).lines : [])
+    return { total: lines.length, text: (index) => lines[index] ?? null }
+  }
+
+  /** How many rows a line takes: one unless lines wrap. */
+  function rowsIn(line: string | null) {
+    return wrapping && line !== null ? wrapLine(line, wrapWidth, wrapped).count : 1
+  }
+
+  /** The spot `count` rows below `from`, or the last row when there aren't that many. */
+  function below(view: Shown, from: Spot, count: number): Spot {
+    let { line, row } = from
+    let rows = rowsIn(view.text(line))
+    while (count > 0) {
+      if (row + 1 < rows) {
+        const step = Math.min(count, rows - 1 - row)
+        row += step
+        count -= step
+      } else if (line + 1 < view.total) {
+        line++
+        row = 0
+        rows = rowsIn(view.text(line))
+        count--
+      } else {
+        break
+      }
+    }
+    return { line, row }
+  }
+
+  /** The spot `count` rows above `from`, or the first row when there aren't that many. */
+  function above(view: Shown, from: Spot, count: number): Spot {
+    let { line, row } = from
+    while (count > 0) {
+      if (row > 0) {
+        const step = Math.min(count, row)
+        row -= step
+        count -= step
+      } else if (line > 0) {
+        line--
+        row = rowsIn(view.text(line)) - 1
+        count--
+      } else {
+        break
+      }
+    }
+    return { line, row }
+  }
+
+  function earlier(a: Spot, b: Spot) {
+    return a.line < b.line || (a.line === b.line && a.row < b.row)
+  }
+
+  /** The first row in view. */
+  function topSpot(view: Shown): Spot {
+    const key = scrollKey()
+    const line = Math.max(0, Math.min(offsets.get(key) ?? 0, view.total - 1))
+    return { line, row: Math.min(subrows.get(key) ?? 0, rowsIn(view.text(line)) - 1) }
+  }
+
+  /** Scrolls so `spot` is the first row in view, but no further than puts the last row at the bottom. */
+  function setTop(view: Shown, spot: Spot) {
+    let top = spot
+    if (view.total === 0) {
+      top = { line: 0, row: 0 }
+    } else {
+      const last = view.total - 1
+      const most = above(view, { line: last, row: rowsIn(view.text(last)) - 1 }, viewRows - 1)
+      if (earlier(most, top)) {
+        top = most
+      }
+    }
+    offsets.set(scrollKey(), top.line)
+    subrows.set(scrollKey(), top.row)
+  }
+
+  /** Scrolls the view down `delta` rows, or up when it's negative. */
+  function scrollRows(delta: number) {
+    const view = shown()
+    const top = topSpot(view)
+    setTop(view, delta > 0 ? below(view, top, delta) : above(view, top, -delta))
+  }
+
+  /**
+   * The rows the scroll area is told there are. With wrapping, the last line can be the first in
+   * view, and the bar shows how far down the lines the view is.
+   */
+  function scrollTotal(lines: number, rows: number) {
+    if (!wrapping || lines <= 1) {
+      return lines
+    }
+    if (lines <= rows) {
+      // Whether it all fits, in which case there's nothing to scroll and no bar.
+      const view = shown()
+      let used = 0
+      for (let index = 0; index < lines && used <= rows; index++) {
+        used += rowsIn(view.text(index))
+      }
+      if (used <= rows) {
+        return lines
+      }
+    }
+    return lines + rows - 1
+  }
+
+  /** Turns wrapping on or off, keeping the top line and the cursor in view. */
+  function setWrapping(on: boolean) {
+    if (on === wrapping) {
+      return
+    }
+    wrapping = on
+    across = 0
+    subrows.clear()
+    for (const buffer of buffers.values()) {
+      buffer.goal = -1
+    }
+    const buffer = showDiff ? null : bufferFor(openPath)
+    if (buffer) {
+      revealCursor(buffer)
+    }
+  }
+
+  /** Scrolls the view sideways, as far as its widest line, when lines don't wrap. */
+  function pan(delta: number) {
+    if (wrapping) {
+      return
+    }
+    const doc = openPath && !showDiff ? openDoc(root, openPath) : null
+    const wide = showDiff ? (diffFor(openPath)?.width ?? 0) : (doc?.width ?? 0)
+    const most = Math.max(0, wide - 10)
+    across = delta < 0 ? Math.max(0, across + delta) : Math.max(across, Math.min(most, across + delta))
+  }
+
+  /** Columns the wheel moves the view sideways, a report at a time. */
+  const WHEEL_COLUMNS = 4
+
+  /**
+   * The wheel over the file or diff: sideways, or with Shift, it pans; up and down it scrolls by
+   * rows when lines wrap, and otherwise leaves it to the scroll area.
+   */
+  function wheelView(key: Key): boolean {
+    const action = key.mouse?.action
+    const vertical = action === "scroll-up" || action === "scroll-down"
+    if (vertical && !key.shift) {
+      if (!wrapping) {
+        return false
+      }
+      scrollRows((action === "scroll-up" ? -1 : 1) * (lastFrame?.wheelRows ?? 3))
+      return true
+    }
+    if (!vertical && action !== "scroll-left" && action !== "scroll-right") {
+      return false
+    }
+    pan(action === "scroll-left" || action === "scroll-up" ? -WHEEL_COLUMNS : WHEEL_COLUMNS)
+    return true
+  }
+
+  /** The text of the file or diff as last drawn, where the wheel pans it; null when there's none. */
+  let viewBody: Rect | null = null
+
+  const Pan = definePrimitive({
+    name: "pan",
+    state: (): Record<string, never> => ({}),
+    api: (): Record<string, never> => ({}),
+    slots: (part, Root) => ({
+      Root,
+      Body: part("body", { wheel: (key) => wheelView(key) }),
+    }),
+  })
+
+  function drawPan(frame: Frame) {
+    const body = viewBody
+    Pan.Root(frame, { id: "pan", agent: "hidden" }, (pan) => {
+      if (body) {
+        Pan.Body(pan, body, () => {})
+      }
+    })
+  }
+
+  /** Scrolls a file or diff that isn't being edited by rows, while lines wrap. True when it took the key. */
+  function scrollWrapped(key: Key): boolean {
+    if (key.ctrl || key.alt) {
+      return false
+    }
+    const page = Math.max(1, viewRows - 1)
+    if (key.name === "up" || key.name === "down") {
+      scrollRows(key.name === "up" ? -1 : 1)
+    } else if (key.name === "pageup" || key.name === "pagedown") {
+      scrollRows(key.name === "pageup" ? -page : page)
+    } else if (key.name === "char" && key.text === " ") {
+      scrollRows(page)
+    } else if (key.name === "home" || key.name === "end") {
+      const view = shown()
+      setTop(view, key.name === "home" ? { line: 0, row: 0 } : { line: view.total, row: 0 })
+    } else {
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Moves the cursor `delta` rows down, or up when it's negative, through wrapped lines: it keeps
+   * its place across the row, as it keeps its column without wrapping.
+   */
+  function moveRows(buffer: Buffer, delta: number, extend: boolean) {
+    const view = shown()
+    const { line, col } = buffer.cursor
+    const text = buffer.lines[line] ?? ""
+    const x = columnOf(text, col)
+    wrapLine(text, wrapWidth, wrapped)
+    const row = rowOf(wrapped, wrapWidth, x)
+    const goal = buffer.goal >= 0 ? buffer.goal : x - rowStart(wrapped, wrapWidth, row)
+    const to = delta > 0 ? below(view, { line, row }, delta) : above(view, { line, row }, -delta)
+    if (to.line === line && to.row === row) {
+      // Already on the first or last row: to the very start or end, as without wrapping.
+      move(buffer, delta > 0 ? "bottom" : "top", extend)
+      return
+    }
+    moveTo(buffer, placeInRow(buffer, to, goal), extend, true)
+    buffer.goal = goal
+  }
+
+  /** The place `x` columns into a row of a wrapped line, no further than the row's end. */
+  function placeInRow(buffer: Buffer, spot: Spot, x: number) {
+    const text = buffer.lines[spot.line] ?? ""
+    wrapLine(text, wrapWidth, wrapped)
+    const start = rowStart(wrapped, wrapWidth, spot.row)
+    const end = spot.row + 1 < wrapped.count ? rowStart(wrapped, wrapWidth, spot.row + 1) - 1 : Number.MAX_SAFE_INTEGER
+    return { line: spot.line, col: indexAt(text, Math.min(start + Math.max(0, x), end)) }
+  }
+
+
   const quick = {
     open: false,
     query: "",
@@ -476,6 +752,10 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     const loaded = loadSettings(settingsFile)
     const before = [...settings.exclude].sort().join("\n")
     useSettings(loaded.settings)
+    if (settings.wordWrap !== wrapSetting) {
+      wrapSetting = settings.wordWrap
+      setWrapping(settings.wordWrap)
+    }
     restyle()
     warning = loaded.warnings.join(" · ")
     forgetDocs(root, dirname(settingsFile))
@@ -664,6 +944,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     }
     const scrolled = [...offsets]
     offsets.clear()
+    subrows.clear()
     for (const [path, offset] of scrolled) {
       offsets.set(path.startsWith("diff ") ? `diff ${move(path.slice(5))}` : move(path), offset)
     }
@@ -947,9 +1228,34 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     )
   }
 
+  /** Whether the keys go to a file or diff that isn't being edited, with no layer open. */
+  function browsing() {
+    return (
+      openPath !== "" &&
+      app.focused().startsWith("viewer") &&
+      !editing() &&
+      !quick.open &&
+      !choosing &&
+      !confirmingForce &&
+      !confirmingQuit
+    )
+  }
+
   /** Scrolls so the cursor is in view, down and across. */
   function revealCursor(buffer: Buffer) {
     const { line, col } = buffer.cursor
+    if (wrapping) {
+      const view = shown()
+      const text = buffer.lines[line] ?? ""
+      const cursor = { line, row: rowOf(wrapLine(text, wrapWidth, wrapped), wrapWidth, columnOf(text, col)) }
+      const top = topSpot(view)
+      if (earlier(cursor, top)) {
+        setTop(view, cursor)
+      } else if (earlier(below(view, top, viewRows - 1), cursor)) {
+        setTop(view, above(view, cursor, viewRows - 1))
+      }
+      return
+    }
     const top = offsets.get(openPath) ?? 0
     if (line < top) {
       offsets.set(openPath, line)
@@ -1043,13 +1349,13 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       const motion = word ? (key.name === "left" ? "wordLeft" : "wordRight") : key.name
       move(buffer, motion, shift)
     } else if (key.name === "up" || key.name === "down") {
-      move(buffer, key.name, shift)
+      vertical(buffer, key.name === "down" ? 1 : -1, shift)
     } else if (key.name === "home" || key.name === "end") {
       move(buffer, key.ctrl ? (key.name === "home" ? "top" : "bottom") : key.name, shift)
     } else if (key.name === "pageup" || key.name === "pagedown") {
-      move(buffer, key.name === "pageup" ? "up" : "down", shift, Math.max(1, viewRows - 1))
+      vertical(buffer, (key.name === "pageup" ? -1 : 1) * Math.max(1, viewRows - 1), shift)
     } else if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "ctrl+u")) {
-      move(buffer, key.base === "d" ? "down" : "up", false, Math.max(1, Math.floor(viewRows / 2)))
+      vertical(buffer, (key.base === "d" ? 1 : -1) * Math.max(1, Math.floor(viewRows / 2)), false)
     } else if (matchesShortcut(key, "ctrl+s")) {
       save(keyOf(openPath))
       reveal = false
@@ -1081,10 +1387,23 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     return handled
   }
 
+  /** Moves the cursor down `delta` lines, or rows of them while lines wrap; up when it's negative. */
+  function vertical(buffer: Buffer, delta: number, extend: boolean) {
+    if (wrapping) {
+      moveRows(buffer, delta, extend)
+    } else {
+      move(buffer, delta > 0 ? "down" : "up", extend, Math.abs(delta))
+    }
+  }
+
   /** The place in the text under a cell of the text area. */
   function placeAt(buffer: Buffer, x: number, y: number) {
     const top = offsets.get(openPath) ?? 0
     const row = Math.max(0, Math.min(y - textArea.y, textArea.rows - 1))
+    if (wrapping) {
+      const view = shown()
+      return placeInRow(buffer, below(view, topSpot(view), row), x - textArea.x - textArea.left)
+    }
     const line = Math.min(buffer.lines.length - 1, top + row)
     const column = Math.max(0, x - textArea.x - textArea.left) + across
     return { line, col: indexAt(buffer.lines[line] ?? "", column) }
@@ -1157,6 +1476,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     ["Save", () => (openPath && buffers.has(keyOf(openPath)) && save(keyOf(openPath)), stay())],
     ["Save All", () => (saveAll(), stay())],
     ["Show Changes", showChanges],
+    ["Toggle Word Wrap", () => (setWrapping(!wrapping), stay())],
     ["Pull", () => (runSync("pull"), stay())],
     ["Pull with Rebase", () => (runSync("pull-rebase"), stay())],
     ["Pull with Merge", () => (runSync("pull-merge"), stay())],
@@ -1342,7 +1662,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             showQuickOpen()
             return true
           }
+          if (matchesShortcut(key, "alt+z")) {
+            setWrapping(!wrapping)
+            return true
+          }
           if (editing() && editKey(key)) {
+            return true
+          }
+          if (wrapping && browsing() && scrollWrapped(key)) {
             return true
           }
           // Ctrl+C and Ctrl+Q quit, but ask first while files have unsaved edits.
@@ -2044,6 +2371,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
   function drawViewer(frame: Frame, rect: Rect) {
     paint(frame, rect, style.editor)
+    viewBody = null
     const [header, rule, body] = split(rect, "rows", [1, 1, -1])
     text(frame, rule.x, rule.y, "─".repeat(rule.columns), style.rule)
 
@@ -2074,16 +2402,25 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
     const lines = buffer?.lines ?? doc?.lines ?? []
     const focused = app.focused().startsWith("viewer")
+    const gutter = Math.max(3, String(lines.length).length) + 2
+    if (doc) {
+      // Measured as if the scroll bar shows, so the rows don't change when it comes or goes, and
+      // a column is kept for the cursor at the end of a full row.
+      wrapWidth = Math.max(1, body.columns - gutter - 3)
+    }
     ScrollArea.Root(
       frame,
       {
         id: "viewer",
         label: doc ? `File ${openPath}` : "File",
-        total: lines.length,
+        total: scrollTotal(lines.length, body.rows),
         offset: offsets.get(openPath) ?? 0,
         tabIndex: 3,
         style: style.editor,
         onOffsetChange: (offset) => {
+          if (offset !== (offsets.get(openPath) ?? 0)) {
+            subrows.delete(openPath)
+          }
           offsets.set(openPath, offset)
         },
       },
@@ -2106,13 +2443,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             })
             return
           }
-          const gutter = Math.max(3, String(lines.length).length) + 2
+          viewBody = viewport.rect
           const room = Math.max(0, columns - gutter - 1)
           textArea = { x, y, columns, rows, left: gutter + 1 }
           textRoom = Math.max(1, room)
+          const textX = x + gutter + 1
           const offset = viewport.api.offset()
           const range = buffer ? selection(buffer) : null
           const cursorLine = buffer?.cursor.line ?? -1
+          const cursorX = buffer && focused ? columnOf(lines[cursorLine] ?? "", buffer.cursor.col) : -1
           const syntax = buffer ? syntaxOf(buffer, openPath) : null
           const ids = syntax ? syntaxStyles(frame, color.editor) : null
           const chosen = syntax ? syntaxStyles(frame, color.selection) : null
@@ -2121,49 +2460,63 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             lexLater()
           }
           let rough = 0
-          for (let row = 0; row < rows && offset + row < lines.length; row++) {
-            const index = offset + row
-            const number = String(index + 1)
-            text(frame, x + gutter - 1 - number.length, y + row, number, index === cursorLine ? style.lineNumber : style.gutter)
+          let row = 0
+          for (let index = offset; row < rows && index < lines.length; index++) {
             const full = lines[index] as string
-            const line = visibleSlice(full, across, room)
-            if (line) {
-              text(frame, x + gutter + 1, y + row, line, style.editor, viewport.rect)
-            }
+            // Without wrapping, each line is one row from column `across`; with it, rows of `wrapWidth`.
+            const count = wrapping ? wrapLine(full, wrapWidth, wrapped).count : 1
+            const first = wrapping && index === offset ? Math.min(subrows.get(openPath) ?? 0, count - 1) : 0
+            const end = Math.min(count, first + rows - row)
             let from = 0
             let to = 0
             if (range && index >= range[0].line && index <= range[1].line) {
               // The selected columns of this line, and one more for its line break when the selection goes on.
               from = index === range[0].line ? columnOf(full, range[0].col) : 0
               to = index === range[1].line ? columnOf(full, range[1].col) : columnOf(full, full.length) + 1
-              const start = Math.max(from, across)
-              const end = Math.min(to, across + room)
-              if (end > start) {
-                const cellX = x + gutter + 1 + start - across
-                paint(frame, { x: cellX, y: y + row, columns: end - start, rows: 1 }, style.selected)
-                const shown = visibleSlice(full, start, end - start)
+            }
+            // Past what's worked out, each line starts where the one above it left off, from a guess.
+            const state = syntax ? (index < syntax.valid ? (syntax.states[index] as number) : rough) : 0
+            const colored = syntax !== null && full.length > 0
+            if (colored) {
+              const reach = !wrapping ? across + room : end < count ? rowStart(wrapped, wrapWidth, end) : Number.MAX_SAFE_INTEGER
+              lexShown(syntax.lang, full, state, 0, reach)
+            }
+            for (let sub = first; sub < end; sub++, row++) {
+              const left = wrapping ? rowStart(wrapped, wrapWidth, sub) : across
+              const next = wrapping && sub + 1 < count ? rowStart(wrapped, wrapWidth, sub + 1) : Number.MAX_SAFE_INTEGER
+              const span = Math.min(room, next - left)
+              const lineY = y + row
+              if (sub === 0) {
+                const number = String(index + 1)
+                text(frame, x + gutter - 1 - number.length, lineY, number, index === cursorLine ? style.lineNumber : style.gutter)
+              }
+              const line = visibleSlice(full, left, span)
+              if (line) {
+                text(frame, textX, lineY, line, style.editor, viewport.rect)
+              }
+              const start = Math.max(from, left)
+              const stop = Math.min(to, left + span)
+              if (stop > start) {
+                const cellX = textX + start - left
+                paint(frame, { x: cellX, y: lineY, columns: stop - start, rows: 1 }, style.selected)
+                const shown = visibleSlice(full, start, stop - start)
                 if (shown) {
-                  text(frame, cellX, y + row, shown, style.selected, viewport.rect)
+                  text(frame, cellX, lineY, shown, style.selected, viewport.rect)
+                }
+              }
+              if (colored && ids && chosen) {
+                colorRow(frame, lineY, textX, left, span, ids, from, to, chosen)
+              }
+              if (index === cursorLine && cursorX >= left && cursorX < next) {
+                // Past the edge only on a row whose spaces run off it: keep the cursor on the last column.
+                const cellX = textX + Math.min(cursorX - left, wrapping ? room - 1 : room)
+                if (cellX >= textX && cellX < textX + room) {
+                  frame.cursor = { x: cellX, y: lineY }
                 }
               }
             }
-            if (syntax && ids && chosen) {
-              // Past what's worked out, each line starts where the one above it left off, from a guess.
-              const state = index < syntax.valid ? (syntax.states[index] as number) : rough
-              if (line) {
-                lexShown(syntax.lang, full, state, across, room)
-                colorLine(frame, full, y + row, x + gutter + 1, across, room, ids, from, to, chosen)
-              }
-              if (index + 1 >= syntax.valid) {
-                rough = lex(syntax.lang, full, state, null)
-              }
-            }
-          }
-          if (buffer && focused) {
-            const { line, col } = buffer.cursor
-            const cellX = x + gutter + 1 + columnOf(lines[line] ?? "", col) - across
-            if (line >= offset && line < offset + rows && cellX >= x + gutter + 1 && cellX < x + gutter + 1 + room) {
-              frame.cursor = { x: cellX, y: y + line - offset }
+            if (syntax && index + 1 >= syntax.valid) {
+              rough = lex(syntax.lang, full, state, null)
             }
           }
         }),
@@ -2187,16 +2540,28 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
 
     const rows = diff?.rows ?? []
     const key = scrollKey()
+    let last = 0
+    for (const row of rows) {
+      last = Math.max(last, row.old, row.new)
+    }
+    const digits = Math.max(3, String(last).length)
+    // Columns before the text: a space, both line numbers and the sign, then two spaces.
+    const lead = digits * 2 + 5
+    // As in the file, measured as if the scroll bar shows.
+    wrapWidth = Math.max(1, body.columns - lead - 2)
     ScrollArea.Root(
       frame,
       {
         id: "viewer",
         label: `Diff ${openPath}`,
-        total: rows.length,
+        total: scrollTotal(rows.length, body.rows),
         offset: offsets.get(key) ?? 0,
         tabIndex: 3,
         style: style.editor,
         onOffsetChange: (offset) => {
+          if (offset !== (offsets.get(key) ?? 0)) {
+            subrows.delete(key)
+          }
           offsets.set(key, offset)
         },
       },
@@ -2209,15 +2574,11 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             text(frame, x + 2, y + 1, truncate(notice, columns - 2), style.notice)
             return
           }
-          let last = 0
-          for (const row of rows) {
-            last = Math.max(last, row.old, row.new)
-          }
-          const digits = Math.max(3, String(last).length)
+          viewBody = viewport.rect
           const oldX = x + 1
           const newX = oldX + digits + 1
           const signX = newX + digits + 1
-          const textX = signX + 2
+          const textX = x + lead
           const textRoom = Math.max(0, x + columns - textX - 1)
           const offset = viewport.api.offset()
           // Old and new lines each carry their own state, from the start of the hunk on screen.
@@ -2242,46 +2603,62 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
             }
           }
           const syntaxOn = lang ? { add: syntaxStyles(frame, color.addedLine), del: syntaxStyles(frame, color.removedLine), same: syntaxStyles(frame, color.editor) } : null
-          for (let index = 0; index < height && offset + index < rows.length; index++) {
-            const row = rows[offset + index] as (typeof rows)[number]
-            const lineY = y + index
-            const line: Rect = { x, y: lineY, columns, rows: 1 }
+          let screenRow = 0
+          for (let index = offset; screenRow < height && index < rows.length; index++) {
+            const row = rows[index] as (typeof rows)[number]
+            const rowY = y + screenRow
             if (row.kind === "hunk") {
-              paint(frame, line, style.hunk)
+              paint(frame, { x, y: rowY, columns, rows: 1 }, style.hunk)
               const label = row.text ? `⋯ ${row.text}` : "⋯"
-              text(frame, oldX, lineY, truncate(label, columns - 2), style.hunk)
+              text(frame, oldX, rowY, truncate(label, columns - 2), style.hunk)
+              screenRow++
               continue
             }
             if (row.kind === "note") {
-              text(frame, textX, lineY, truncate(row.text, textRoom), style.notice)
+              text(frame, textX, rowY, truncate(row.text, textRoom), style.notice)
+              screenRow++
               continue
             }
+            const count = wrapping ? wrapLine(row.text, wrapWidth, wrapped).count : 1
+            const first = wrapping && index === offset ? Math.min(subrows.get(key) ?? 0, count - 1) : 0
+            const end = Math.min(count, first + height - screenRow)
             const bg = row.kind === "add" ? color.addedLine : row.kind === "del" ? color.removedLine : color.editor
             const ground: StyleInput = { bg, fg: color.text }
-            paint(frame, line, ground)
-            const numbers = mergeStyles(ground, { fg: color.faint })
-            if (row.old) {
-              const number = String(row.old)
-              text(frame, oldX + digits - number.length, lineY, number, numbers)
-            }
-            if (row.new) {
-              const number = String(row.new)
-              text(frame, newX + digits - number.length, lineY, number, numbers)
-            }
-            if (row.kind !== "same") {
-              const sign = row.kind === "add" ? "+" : "-"
-              text(frame, signX, lineY, sign, mergeStyles(ground, { fg: row.kind === "add" ? color.added : color.removed }))
-            }
-            const shown = visibleSlice(row.text, across, textRoom)
-            if (shown) {
-              text(frame, textX, lineY, shown, ground, viewport.rect)
-            }
-            if (lang && syntaxOn) {
-              const state = row.kind === "del" ? oldState : newState
-              if (shown) {
-                lexShown(lang, row.text, state, across, textRoom)
-                colorLine(frame, row.text, lineY, textX, across, textRoom, syntaxOn[row.kind])
+            paint(frame, { x, y: rowY, columns, rows: end - first }, ground)
+            if (first === 0) {
+              const numbers = mergeStyles(ground, { fg: color.faint })
+              if (row.old) {
+                const number = String(row.old)
+                text(frame, oldX + digits - number.length, rowY, number, numbers)
               }
+              if (row.new) {
+                const number = String(row.new)
+                text(frame, newX + digits - number.length, rowY, number, numbers)
+              }
+              if (row.kind !== "same") {
+                const sign = row.kind === "add" ? "+" : "-"
+                text(frame, signX, rowY, sign, mergeStyles(ground, { fg: row.kind === "add" ? color.added : color.removed }))
+              }
+            }
+            const state = row.kind === "del" ? oldState : newState
+            const colored = lang !== null && syntaxOn !== null && row.text.length > 0
+            if (colored) {
+              const reach = !wrapping ? across + textRoom : end < count ? rowStart(wrapped, wrapWidth, end) : Number.MAX_SAFE_INTEGER
+              lexShown(lang, row.text, state, 0, reach)
+            }
+            for (let sub = first; sub < end; sub++, screenRow++) {
+              const left = wrapping ? rowStart(wrapped, wrapWidth, sub) : across
+              const next = wrapping && sub + 1 < count ? rowStart(wrapped, wrapWidth, sub + 1) : Number.MAX_SAFE_INTEGER
+              const span = Math.min(textRoom, next - left)
+              const shown = visibleSlice(row.text, left, span)
+              if (shown) {
+                text(frame, textX, y + screenRow, shown, ground, viewport.rect)
+              }
+              if (colored) {
+                colorRow(frame, y + screenRow, textX, left, span, syntaxOn[row.kind])
+              }
+            }
+            if (lang) {
               const next = row.text.length > MAX_LINE ? state : lex(lang, row.text, state, null)
               if (row.kind !== "del") {
                 newState = next
@@ -2322,7 +2699,8 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       : inViewer
       ? [
           ["↑↓ PgUp PgDn", "scroll"],
-          ["←→", "pan"],
+          ...(wrapping ? [] : ([["←→", "pan"]] as [string, string][])),
+          ["Alt+Z", wrapping ? "unwrap" : "wrap"],
           ["[ ]", showDiff ? "prev/next change" : "prev/next file"],
           ["Esc", showDiff ? "changes" : "explorer"],
           ["Ctrl+P", "open"],
@@ -2519,6 +2897,7 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       text(frame, divider.x, y, "│", { bg: color.sideBar, fg: drag.on ? color.accent : color.border })
     }
     drawViewer(frame, viewer)
+    drawPan(frame)
     drawStatus(frame, status)
     drawResize(frame, main, divider)
     drawEditArea(frame)
@@ -2586,17 +2965,15 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
         return true
       }
       const doc = openPath && !showDiff ? openDoc(root, openPath) : null
-      const wide = showDiff ? (diffFor(openPath)?.width ?? 0) : (doc?.width ?? 0)
-      const most = Math.max(0, wide - 10)
-      if (key.name === "right") {
-        across = Math.min(most, across + (key.shift ? 20 : 4))
-        return true
-      }
-      if (key.name === "left") {
-        across = Math.max(0, across - (key.shift ? 20 : 4))
+      if (key.name === "right" || key.name === "left") {
+        pan((key.name === "left" ? -1 : 1) * (key.shift ? 20 : 4))
         return true
       }
       if (matchesShortcut(key, "ctrl+d") || matchesShortcut(key, "ctrl+u")) {
+        if (wrapping) {
+          scrollRows((key.base === "d" ? 1 : -1) * Math.max(1, Math.floor(viewRows / 2)))
+          return true
+        }
         const total = showDiff ? (diffFor(openPath)?.rows.length ?? 0) : (doc?.lines.length ?? 0)
         const half = Math.max(1, Math.floor(viewRows / 2))
         const now = offsets.get(scrollKey()) ?? 0

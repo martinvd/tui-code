@@ -6,6 +6,8 @@ import { dirname, join } from "node:path"
 export interface Settings {
   /** Columns between tab stops in the viewer. */
   tabSize: number
+  /** Whether long lines wrap onto more rows when a file opens, rather than scrolling sideways. */
+  wordWrap: boolean
   /** Names of files and folders the explorer and quick open never show. */
   exclude: Set<string>
   /** The explorer's width in columns, or 0 to size it to the screen. Dragging its border sets it. */
@@ -129,7 +131,7 @@ export const SIDEBAR_MIN = 12
 export const SIDEBAR_MAX = 200
 
 export function defaultSettings(): Settings {
-  return { tabSize: 4, exclude: new Set([".git", ".DS_Store"]), sideBarWidth: 0, colors: defaultColors() }
+  return { tabSize: 4, wordWrap: false, exclude: new Set([".git", ".DS_Store"]), sideBarWidth: 0, colors: defaultColors() }
 }
 
 function tilde(path: string) {
@@ -142,6 +144,7 @@ export const settings: Settings = defaultSettings()
 
 export function useSettings(next: Settings) {
   settings.tabSize = next.tabSize
+  settings.wordWrap = next.wordWrap
   settings.exclude = next.exclude
   settings.sideBarWidth = next.sideBarWidth
   // Copied into the same object, so whatever holds `settings.colors` sees the new ones.
@@ -226,6 +229,12 @@ export function parseSettings(source: string, path = "settings.json"): { setting
         result.tabSize = value
       } else {
         warnings.push(`"editor.tabSize" should be a whole number from 1 to 16`)
+      }
+    } else if (key === "editor.wordWrap") {
+      if (value === "on" || value === "off") {
+        result.wordWrap = value === "on"
+      } else {
+        warnings.push(`"editor.wordWrap" should be "on" or "off"`)
       }
     } else if (key === "files.exclude") {
       if (typeof value !== "object" || value === null || Array.isArray(value)) {

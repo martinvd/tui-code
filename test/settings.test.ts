@@ -48,6 +48,14 @@ test("bad values warn and fall back to the default", () => {
   ])
 })
 
+test("editor.wordWrap is on or off", () => {
+  assert.equal(parseSettings(`{}`).settings.wordWrap, false)
+  assert.equal(parseSettings(`{"editor.wordWrap": "on"}`).settings.wordWrap, true)
+  const { settings, warnings } = parseSettings(`{"editor.wordWrap": true}`, "s.json")
+  assert.equal(settings.wordWrap, false)
+  assert.deepEqual(warnings, [`"editor.wordWrap" should be "on" or "off" (in s.json)`])
+})
+
 test("a broken file warns instead of throwing", () => {
   const { settings, warnings } = parseSettings(`{ "editor.tabSize": `)
   assert.equal(settings.tabSize, 4)

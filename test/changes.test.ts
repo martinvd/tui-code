@@ -94,6 +94,27 @@ test("clicking a change shows its diff with old and new line numbers", async () 
   assert.equal(app.cell(added.x, added.y).bg, "#2b3328")
 })
 
+test("a diff wraps its long lines with Alt+Z, numbering only their first row", async () => {
+  const root = repo()
+  const long = Array.from({ length: 40 }, (_, at) => `word${at}`).join(" ")
+  writeFileSync(join(root, "a.txt"), `one\n${long}\nthree\n`)
+  const { app } = await start(root)
+  const row = sidebar(app).findIndex((line) => line.includes("a.txt"))
+  app.click(4, row)
+  app.press("enter")
+  assert.equal(app.find("word39"), null)
+  app.press("alt+z")
+  const end = app.find("word39")
+  assert.ok(end, app.screen().join("\n"))
+  const start2 = app.find("+ word0 ")
+  assert.ok(start2 && start2.y < end.y)
+  // The rows after the first carry no numbers or sign, on the added line's green.
+  const screen = app.screen()
+  assert.match(screen[end.y] ?? "", /│ +word\d/)
+  assert.equal(app.cell(end.x, end.y).bg, "#2b3328")
+  assert.match(screen[end.y + 1] ?? "", /│ {3}3 {3}3 {3}three/)
+})
+
 test("the keys move through the changes, Enter goes to the diff, and Esc comes back", async () => {
   const { app } = await start(repo())
   app.focus("changes")

@@ -19,6 +19,7 @@ $ npm test
 | Anywhere | `Ctrl+,`                                   | Open the settings file, in terminals that send it             |
 | Anywhere | `Ctrl+P` then `>changes`                   | Go to the changes and show the first one's diff               |
 | Anywhere | `Ctrl+P` then `>save`                      | Save the open file, or Save All                               |
+| Anywhere | `Alt+Z`, or `Ctrl+P` then `>wrap`          | Wrap long lines in the file and diffs, or stop wrapping them  |
 | Anywhere | `Ctrl+P` then `>pull`, `>push`, `>fetch`   | Pull, Pull with Rebase or Merge, Push, Force Push, Fetch      |
 | Anywhere | `Tab`                                      | Move between the changes, the explorer and the file. In the file, `Esc` leaves instead |
 | Anywhere | `Ctrl+Q`, `Ctrl+C`, `q` outside the file   | Quit, asking first to save unsaved edits                      |
@@ -26,6 +27,7 @@ $ npm test
 | Changes  | `Enter`                                    | Show the diff and focus it                                    |
 | Diff     | `[` `]`                                    | Show the previous or next change's diff                       |
 | Diff     | `Esc`                                      | Go back to the changes                                        |
+| File, diff | `←` `→`, or the wheel sideways or with `Shift` | Scroll sideways, when lines don't wrap. `Shift+←` `Shift+→` go further. In the file you edit, the cursor scrolls it |
 | Explorer | `↑` `↓`                                    | Move the highlight and preview each file you pass             |
 | Explorer | `→` `←`                                    | Expand or collapse a folder                                   |
 | Explorer | `Enter`                                    | Open a folder, or open a file and focus it                    |
@@ -57,6 +59,24 @@ edits follows the disk as before. Binary files, files over 16 MB and diffs are r
 `Ctrl+C` copies through the terminal to the system clipboard, where the terminal allows it (OSC 52).
 To paste from the system, use the terminal's own paste, such as `Cmd+V`; `Ctrl+V` pastes what the
 app copied last. `Ctrl+C` without a selection quits, as everywhere else.
+
+## Long lines
+
+Lines longer than the view run past its right edge. Scroll sideways with the wheel, sideways on a
+trackpad or with `Shift` held, or with `←` `→` where you aren't editing; the status bar says which
+column the view starts at. Moving the cursor past the edge scrolls too.
+
+`Alt+Z` wraps them instead, in the file and in diffs: each line takes as many rows as it needs,
+breaking after a space where it can and inside a word only when the word is wider than the view.
+Only the first row of a line has its number. Up and down move the cursor a row at a time, and the
+wheel and the page keys scroll by rows, so a line taller than the screen scrolls through like any
+other. `Alt+Z` again stops wrapping; so does Toggle Word Wrap in quick open, for terminals where
+`Option` doesn't send `Alt` (in iTerm2 and Terminal.app, set it to act as Meta or Esc+).
+`"editor.wordWrap": "on"` in the settings wraps from the start.
+
+Wrapping stays as fast as the rest: only the lines on screen, and those the view steps over as it
+scrolls, are measured, never the whole file. Lines over 4,096 characters wrap every row's width
+without being walked, so a 16 MB one-line file scrolls and types in a millisecond or two.
 
 ## Syntax highlighting
 
@@ -146,6 +166,9 @@ and so is every setting in it. It allows comments and trailing commas.
 {
   // Columns between tab stops. 1 to 16, default 4.
   "editor.tabSize": 2,
+
+  // Whether long lines wrap when the app starts: "on" or "off", the default. Alt+Z turns it.
+  "editor.wordWrap": "on",
 
   // Names of files and folders to hide from the explorer and quick open.
   // .git and .DS_Store are hidden by default. Set one to false to show it.

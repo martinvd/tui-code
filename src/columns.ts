@@ -264,3 +264,83 @@ export function spansToColumns(line: string, data: Int32Array, count: number) {
     }
   }
 }
+
+/** Lines longer than this wrap every `width` columns, not at spaces: they're never walked. */
+const WRAP_WALK = 4096
+
+/**
+ * How a line wraps to a width: how many screen rows it takes, and the display column each starts
+ * at. A line longer than `WRAP_WALK` breaks every `width` columns, so its starts aren't listed.
+ */
+export interface Wrapped {
+  count: number
+  starts: number[]
+}
+
+export function createWrapped(): Wrapped {
+  return { count: 1, starts: [0] }
+}
+
+/**
+ * Wraps `line` to rows `width` columns wide, into `into`. Rows break after a space or tab where
+ * one is, and inside a word only when the word is wider than the row. Spaces that reach past the
+ * edge stay on their row, out of sight, as editors do.
+ */
+export function wrapLine(line: string, width: number, into: Wrapped): Wrapped {
+  const starts = into.starts
+  starts.length = 0
+  width = Math.max(1, width)
+  if (line.length > WRAP_WALK) {
+    into.count = Math.max(1, Math.ceil(columnOf(line, line.length) / width))
+    return into
+  }
+  starts.push(0)
+  into.count = 1
+  if (line.length <= width && PLAIN.test(line)) {
+    return into
+  }
+  let index = 0
+  let column = 0
+  let start = 0
+  /** The column after the last space on this row, where it can break. */
+  let after = -1
+  while (index < line.length) {
+    const code = line.codePointAt(index) as number
+    const size = code > 0xffff ? 2 : 1
+    const space = code === 32 || code === 9
+    const w = widthAt(code, column)
+    if (!space && column + w > start + width && column > start) {
+      start = after > start ? after : column
+      if (column + w > start + width && column > start) {
+        start = column
+      }
+      starts.push(start)
+      after = -1
+    }
+    if (space) {
+      after = column + w
+    }
+    column += w
+    index += size
+  }
+  into.count = starts.length
+  return into
+}
+
+/** The display column row `row` of a wrapped line starts at. */
+export function rowStart(wrapped: Wrapped, width: number, row: number) {
+  return wrapped.starts.length > 0 ? (wrapped.starts[row] ?? 0) : row * Math.max(1, width)
+}
+
+/** The row of a wrapped line that display column `column` is on. */
+export function rowOf(wrapped: Wrapped, width: number, column: number) {
+  const starts = wrapped.starts
+  if (starts.length === 0) {
+    return Math.min(wrapped.count - 1, Math.floor(column / Math.max(1, width)))
+  }
+  let row = 0
+  while (row + 1 < starts.length && (starts[row + 1] as number) <= column) {
+    row++
+  }
+  return row
+}
