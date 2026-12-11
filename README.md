@@ -144,8 +144,9 @@ When you go up a folder, the folder you came from stays open and highlighted, so
 it. The open file stays open. Quick open searches the folder on screen.
 
 Click a file, a folder or `..` to open it, and scroll with the wheel. Drag the border between the
-explorer and the file to resize the explorer; the app saves the width to your settings when you let
-go. Double-click the border to go back to the automatic width. To select text, hold Shift. In iTerm2 and Terminal.app, hold Option instead.
+explorer and the file to resize the explorer, or the line between the changes and the explorer to
+resize the changes; the app saves the size to your settings when you let go. Double-click either one
+to go back to the automatic size. To select text, hold Shift. In iTerm2 and Terminal.app, hold Option instead.
 
 The explorer reads a folder when you open it. The viewer keeps the 32 most recent files in memory
 and draws only the lines on screen. Files over 16 MB and binary files show a note instead of their
@@ -181,6 +182,11 @@ and so is every setting in it. It allows comments and trailing commas.
   // and double-clicking it takes this out again.
   // Without it, the explorer takes about a fifth of the screen.
   "workbench.sideBar.width": 32,
+
+  // The changes panel's height in rows, its heading included, 2 to 200. Dragging
+  // the line under it sets this, and double-clicking the line takes this out again.
+  // Without it, the panel fits the changes, up to two fifths of the sidebar.
+  "workbench.changes.height": 12,
 
   // Colors to change, each "#rrggbb". The rest keep their defaults.
   "workbench.colors": {
@@ -230,6 +236,6 @@ To open the settings file in the viewer, press `Ctrl+P`, type `>settings` and pr
 explorer stays where it was. In kitty, Ghostty and WezTerm, `Ctrl+,` opens it too; most other
 terminals don't send that key. Changes apply as soon as you save the file, with no restart. If a
 setting is wrong, the status bar says so until you press a key, and that setting keeps its default.
-The app writes to the file only to save the explorer's width after you drag its border, or to
-remove it when you double-click the border. It changes that one line, adds it or removes it, and keeps the rest of the file as it was, comments included. If the file
+The app writes to the file only to save the explorer's width or the changes panel's height after
+you drag a border, or to remove it when you double-click the border. It changes that one line, adds it or removes it, and keeps the rest of the file as it was, comments included. If the file
 isn't valid, it leaves it alone and says so in the status bar.

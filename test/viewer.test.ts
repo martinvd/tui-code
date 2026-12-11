@@ -578,6 +578,54 @@ test("dragging the border resizes the explorer and saves its width to the settin
   }
 })
 
+/** The row of the line between the changes panel and the explorer. */
+function rule(app: { screen: () => string[] }) {
+  return app.screen().findIndex((line) => line.startsWith("──"))
+}
+
+test("dragging the line under the changes resizes them, and a double-click resets it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tui-code-changes-"))
+  const file = join(dir, "settings.json")
+  writeFileSync(file, `{\n  "editor.tabSize": 4\n}\n`)
+  process.env.TUI_CODE_SETTINGS = file
+  const root = fixture()
+  execFileSync("git", ["init", "-q"], { cwd: root })
+  try {
+    const { app } = await start(100, 24, root)
+    const fitted = rule(app)
+    assert.ok(fitted > 0, app.screen().join("\n"))
+
+    // Over the file and back: the drag stays with the line.
+    app.input(mouse("press", 5, fitted))
+    app.input(mouse("drag", 60, 15))
+    app.input(mouse("drag", 5, 12))
+    assert.equal(rule(app), 12)
+    assert.equal(readFileSync(file, "utf8"), `{\n  "editor.tabSize": 4\n}\n`, "saved only when let go")
+    app.input(mouse("release", 5, 12))
+    assert.equal(rule(app), 12)
+    assert.equal(readFileSync(file, "utf8"), `{\n  "editor.tabSize": 4,\n  "workbench.changes.height": 12\n}\n`)
+
+    // The explorer keeps its heading and two rows, and the changes their heading and one.
+    app.input(mouse("press", 5, 12))
+    app.input(mouse("drag", 5, 22))
+    assert.equal(rule(app), 19)
+    app.input(mouse("drag", 5, 0))
+    assert.equal(rule(app), 2)
+    app.input(mouse("release", 5, 0))
+    assert.match(readFileSync(file, "utf8"), /"workbench\.changes\.height": 2\n/)
+
+    const click = mouse("press", 5, 2) + mouse("release", 5, 2)
+    app.input(click + click)
+    assert.equal(rule(app), fitted, "fits the changes again")
+    assert.equal(readFileSync(file, "utf8"), `{\n  "editor.tabSize": 4\n}\n`)
+  } finally {
+    delete process.env.TUI_CODE_SETTINGS
+    useSettings(defaultSettings())
+    stopViewers()
+    rmSync(dir, { recursive: true })
+  }
+})
+
 test("the width from the settings is used, but leaves the file room", async () => {
   try {
     useSettings({ ...defaultSettings(), sideBarWidth: 40 })

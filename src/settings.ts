@@ -13,6 +13,11 @@ export interface Settings {
   exclude: Set<string>
   /** The explorer's width in columns, or 0 to size it to the screen. Dragging its border sets it. */
   sideBarWidth: number
+  /**
+   * The changes panel's height in rows, its heading included, or 0 to fit it to the changes.
+   * Dragging the line under it sets it.
+   */
+  changesHeight: number
   /** The colors the app draws with. `workbench.colors` changes any of them. */
   colors: Colors
 }
@@ -127,12 +132,36 @@ export function defaultColors(): Colors {
 
 const HEX = /^#[0-9a-fA-F]{6}$/
 
-/** The narrowest and widest `workbench.sideBar.width` the file may set. */
-export const SIDEBAR_MIN = 12
-export const SIDEBAR_MAX = 200
+/** A size that dragging a border sets: its key in the file, and the sizes it may be. */
+export interface SizeSetting {
+  key: string
+  min: number
+  max: number
+}
+
+/** The explorer's width, in columns. */
+export const SIDEBAR_WIDTH: SizeSetting = { key: "workbench.sideBar.width", min: 12, max: 200 }
+/** The changes panel's height, in rows. */
+export const CHANGES_HEIGHT: SizeSetting = { key: "workbench.changes.height", min: 2, max: 200 }
+
+/** A size from the file, or 0 with a warning when it's out of its range. */
+function parseSize(value: unknown, size: SizeSetting, warnings: string[]): number {
+  if (typeof value === "number" && Number.isInteger(value) && value >= size.min && value <= size.max) {
+    return value
+  }
+  warnings.push(`"${size.key}" should be a whole number from ${size.min} to ${size.max}`)
+  return 0
+}
 
 export function defaultSettings(): Settings {
-  return { tabSize: 4, wordWrap: false, exclude: new Set([".git", ".DS_Store"]), sideBarWidth: 0, colors: defaultColors() }
+  return {
+    tabSize: 4,
+    wordWrap: false,
+    exclude: new Set([".git", ".DS_Store"]),
+    sideBarWidth: 0,
+    changesHeight: 0,
+    colors: defaultColors(),
+  }
 }
 
 function tilde(path: string) {
@@ -148,6 +177,7 @@ export function useSettings(next: Settings) {
   settings.wordWrap = next.wordWrap
   settings.exclude = next.exclude
   settings.sideBarWidth = next.sideBarWidth
+  settings.changesHeight = next.changesHeight
   // Copied into the same object, so whatever holds `settings.colors` sees the new ones.
   Object.assign(settings.colors, next.colors)
 }
@@ -253,12 +283,10 @@ export function parseSettings(source: string, path = "settings.json"): { setting
           warnings.push(`"files.exclude" › "${name}" should be true or false`)
         }
       }
-    } else if (key === "workbench.sideBar.width") {
-      if (typeof value === "number" && Number.isInteger(value) && value >= SIDEBAR_MIN && value <= SIDEBAR_MAX) {
-        result.sideBarWidth = value
-      } else {
-        warnings.push(`"workbench.sideBar.width" should be a whole number from ${SIDEBAR_MIN} to ${SIDEBAR_MAX}`)
-      }
+    } else if (key === SIDEBAR_WIDTH.key) {
+      result.sideBarWidth = parseSize(value, SIDEBAR_WIDTH, warnings)
+    } else if (key === CHANGES_HEIGHT.key) {
+      result.changesHeight = parseSize(value, CHANGES_HEIGHT, warnings)
     } else if (key === "workbench.colors") {
       if (typeof value !== "object" || value === null || Array.isArray(value)) {
         warnings.push(`"workbench.colors" should be an object of colors, like { "accent": "#8ba4b0" }`)

@@ -64,8 +64,9 @@ import { fuzzyFind } from "./fuzzy.ts"
 import {
   type Hex,
   loadSettings,
-  SIDEBAR_MAX,
-  SIDEBAR_MIN,
+  CHANGES_HEIGHT,
+  SIDEBAR_WIDTH,
+  type SizeSetting,
   saveSetting,
   settings,
   settingsPath,
@@ -85,6 +86,7 @@ import {
   type Spans,
   type Syntax,
 } from "./syntax.ts"
+import { createSplitter, type Splitter } from "./splitter.ts"
 import { watchFolders } from "./watch.ts"
 
 // Colors come from the settings: one page, one raised sidebar, one overlay, greys for text, one accent.
@@ -1723,12 +1725,9 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
       drawExplorer(frame, rect)
       return
     }
-    // The list takes up to two fifths of the sidebar; past that it scrolls.
-    const most = Math.max(1, Math.floor(rect.rows * 0.4) - 1)
-    const listRows = Math.min(Math.max(1, changes.length), most)
-    const [top, rule, rest] = splitThree(rect, "rows", [1 + listRows, 1, -1])
+    const [top, rule, rest] = splitThree(rect, "rows", [changesSplit.size(rect.rows), 1, -1])
     drawChanges(frame, top, changes, branch)
-    text(frame, rule.x, rule.y, "─".repeat(rule.columns), { bg: color.sideBar, fg: color.border })
+    changesSplit.draw(frame, rect, rule)
     drawExplorer(frame, rest)
   }
 
@@ -2790,101 +2789,63 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Resizing the explorer: drag the border between it and the file.
+  // Resizing: drag the border between the explorer and the file, or the line between the changes
+  // and the explorer. Letting go saves the size to the settings; a double-click takes it out again.
 
-  /** A drag of the border under way: the width it has made so far, and whether it moved at all. */
-  const drag = { on: false, width: 0, moved: false }
-  /** When the border was last pressed, to tell a double-click. Terminals report only presses. */
-  let borderPressedAt = 0
-  const DOUBLE_CLICK = 400
-
-  /**
-   * The explorer's width: the one being dragged, else the one in the settings, else about a fifth
-   * of the screen, from 24 to 48. Always leaves the file at least 20 columns.
-   */
-  function sideBarWidth(columns: number) {
-    const auto = Math.max(24, Math.min(48, Math.round(columns * 0.22)))
-    const wanted = drag.on ? drag.width : settings.sideBarWidth || auto
-    return Math.min(wanted, columns - 20)
-  }
-
-  /** Ends a drag, and saves the width it made to the settings file. */
-  function endDrag() {
-    drag.on = false
-    if (!drag.moved || drag.width === settings.sideBarWidth) {
-      return
-    }
-    settings.sideBarWidth = drag.width
-    warning = saveSetting(settingsFile, "workbench.sideBar.width", drag.width)
-  }
-
-  /** Goes back to the width that suits the screen, and takes the width out of the settings file. */
-  function resetWidth() {
-    drag.on = false
-    if (settings.sideBarWidth === 0) {
-      return
-    }
-    settings.sideBarWidth = 0
-    warning = saveSetting(settingsFile, "workbench.sideBar.width", undefined)
-  }
-
-  const Resize = definePrimitive({
-    name: "resize",
-    state: (): Record<string, never> => ({}),
-    api: (): Record<string, never> => ({}),
-    slots: (part, Root) => ({
-      Root,
-      // The border itself: a press on it starts a drag, and a double-click resets the width.
-      Handle: part("handle", {
-        mouse: (key, handle) => {
-          if (key.mouse?.action !== "press" || key.mouse.button !== "left") {
-            return false
-          }
-          const now = Date.now()
-          // The first click of the two must not have dragged.
-          if (now - borderPressedAt < DOUBLE_CLICK && !drag.moved) {
-            borderPressedAt = 0
-            resetWidth()
-            return true
-          }
-          borderPressedAt = now
-          drag.on = true
-          drag.moved = false
-          drag.width = handle.rect.x
-          return true
-        },
-      }),
-      // While dragging, the whole screen, drawn over everything else: the pointer can cross the
-      // explorer and the file without them taking the drag.
-      Grab: part("grab", {
-        mouse: (key, grab) => {
-          const mouse = key.mouse
-          if (!mouse || mouse.action.startsWith("scroll-")) {
-            return true
-          }
-          if (mouse.action === "drag") {
-            const most = Math.min(SIDEBAR_MAX, grab.rect.columns - 20)
-            const width = Math.max(SIDEBAR_MIN, Math.min(most, mouse.x - grab.rect.x))
-            drag.moved = drag.moved || width !== drag.width
-            drag.width = width
-            return true
-          }
-          // A release, or anything else: a terminal may miss the release outside its window.
-          endDrag()
-          return true
-        },
-      }),
-    }),
-  })
-
-  function drawResize(frame: Frame, main: Rect, divider: Rect) {
-    Resize.Root(frame, { id: "resize", agent: "hidden" }, (resize) => {
-      Resize.Handle(resize, divider, () => {})
-      if (drag.on) {
-        Resize.Grab(resize, main, () => {})
-      }
+  /** A splitter whose size is the setting `size`, kept in the settings by `get` and `set`. */
+  function settingSplitter(
+    id: string,
+    axis: "columns" | "rows",
+    size: SizeSetting,
+    keep: number,
+    auto: (space: number) => number,
+    get: () => number,
+    set: (value: number) => void,
+  ): Splitter {
+    return createSplitter({
+      id,
+      axis,
+      min: size.min,
+      max: size.max,
+      keep,
+      auto,
+      saved: get,
+      save: (value) => {
+        set(value)
+        warning = saveSetting(settingsFile, size.key, value === 0 ? undefined : value)
+      },
+      style: (dragging) => ({ bg: color.sideBar, fg: dragging ? color.accent : color.border }),
     })
   }
+
+  /** The explorer's width. Without a setting, about a fifth of the screen, from 24 to 48; the file keeps 20 columns. */
+  const sideBarSplit = settingSplitter(
+    "resize-sidebar",
+    "columns",
+    SIDEBAR_WIDTH,
+    20,
+    (columns) => Math.max(24, Math.min(48, Math.round(columns * 0.22))),
+    () => settings.sideBarWidth,
+    (value) => {
+      settings.sideBarWidth = value
+    },
+  )
+
+  /**
+   * The changes panel's height. Without a setting, it fits the changes, up to two fifths of the
+   * sidebar; past that the list scrolls. The explorer keeps its heading and two rows.
+   */
+  const changesSplit = settingSplitter(
+    "resize-changes",
+    "rows",
+    CHANGES_HEIGHT,
+    4,
+    (rows) => 1 + Math.min(Math.max(1, changes?.length ?? 0), Math.max(1, Math.floor(rows * 0.4) - 1)),
+    () => settings.changesHeight,
+    (value) => {
+      settings.changesHeight = value
+    },
+  )
 
   // ---------------------------------------------------------------------------------------------
   // App
@@ -2908,15 +2869,14 @@ export function createViewer(start: string, quit: () => void, warnings: readonly
     headingButtons = []
     paint(frame, frame.rect, style.editor)
     const [main, status] = splitTwo(frame.rect, "rows", [-1, 1])
-    const [explorer, divider, viewer] = splitThree(main, "columns", [sideBarWidth(main.columns), 1, -1])
+    const [explorer, divider, viewer] = splitThree(main, "columns", [sideBarSplit.size(main.columns), 1, -1])
     drawSidebar(frame, explorer)
-    for (let y = divider.y; y < divider.y + divider.rows; y++) {
-      text(frame, divider.x, y, "│", { bg: color.sideBar, fg: drag.on ? color.accent : color.border })
-    }
+    sideBarSplit.draw(frame, main, divider)
     drawViewer(frame, viewer)
     drawPan(frame)
     drawStatus(frame, status)
-    drawResize(frame, main, divider)
+    sideBarSplit.drawMouse(frame, main)
+    changesSplit.drawMouse(frame, main)
     drawEditArea(frame)
     drawNotice(frame, main)
     drawForceConfirm(frame)

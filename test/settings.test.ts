@@ -99,6 +99,14 @@ test("the sidebar width is a whole number of columns from 12 to 200", () => {
   assert.match(warnings[0] ?? "", /"workbench\.sideBar\.width" should be a whole number from 12 to 200/)
 })
 
+test("the changes panel's height is a whole number of rows from 2 to 200", () => {
+  assert.equal(parseSettings(`{ "workbench.changes.height": 10 }`).settings.changesHeight, 10)
+  assert.equal(parseSettings(`{}`).settings.changesHeight, 0, "0 fits it to the changes")
+  const { settings, warnings } = parseSettings(`{ "workbench.changes.height": 1 }`)
+  assert.equal(settings.changesHeight, 0)
+  assert.match(warnings[0] ?? "", /"workbench\.changes\.height" should be a whole number from 2 to 200/)
+})
+
 test("colors replace the defaults one by one", () => {
   const { settings, warnings } = parseSettings(
     `{ "workbench.colors": { "accent": "#ABCDEF", "editor": "blue", "glow": "#000000" } }`,
