@@ -51,7 +51,7 @@ interface Spec {
   /** Characters that go in a word besides letters, digits and `_`. */
   word?: string
   /** A character that makes the word after it one kind, as `@` does for decorators. */
-  sigils?: Record<string, number>
+  sigils?: Record<string, number | undefined>
   /** `:` or `=`: a word or string just before it, at the start of a line or after `,{`, is a key. */
   keys?: string
   /** Words compare in any case, as in SQL. */
@@ -88,7 +88,7 @@ export interface Lang {
   constants: Set<string>
   caps: boolean
   word: string
-  sigils: Record<string, number>
+  sigils: Record<string, number | undefined>
   keys: string
   nocase: boolean
   hashWord: boolean
@@ -373,7 +373,7 @@ const SPECS: Record<string, () => Lang> = {
   diff: () => lang("diff", "diff", {}),
 }
 
-const EXTENSIONS: Record<string, string> = {
+const EXTENSIONS = new Map<string, string>(Object.entries({
   ts: "typescript",
   tsx: "typescript",
   mts: "typescript",
@@ -436,9 +436,9 @@ const EXTENSIONS: Record<string, string> = {
   mdx: "markdown",
   diff: "diff",
   patch: "diff",
-}
+}))
 
-const NAMES: Record<string, string> = {
+const NAMES = new Map<string, string>(Object.entries({
   Dockerfile: "docker",
   Makefile: "make",
   makefile: "make",
@@ -448,7 +448,7 @@ const NAMES: Record<string, string> = {
   ".profile": "shell",
   ".gitconfig": "toml",
   ".editorconfig": "toml",
-}
+}))
 
 const made = new Map<string, Lang>()
 
@@ -456,7 +456,7 @@ const made = new Map<string, Lang>()
 export function languageOf(path: string): Lang | null {
   const name = path.slice(path.lastIndexOf("/") + 1)
   const dot = name.lastIndexOf(".")
-  const id = NAMES[name] ?? (name.startsWith("Dockerfile") ? "docker" : dot > 0 ? EXTENSIONS[name.slice(dot + 1).toLowerCase()] : undefined)
+  const id = NAMES.get(name) ?? (name.startsWith("Dockerfile") ? "docker" : dot > 0 ? EXTENSIONS.get(name.slice(dot + 1).toLowerCase()) : undefined)
   if (!id) {
     return null
   }

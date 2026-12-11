@@ -145,6 +145,8 @@ test("HTML tags and Markdown", () => {
 test("files of other kinds stay plain", () => {
   assert.equal(languageOf("notes.txt"), null)
   assert.equal(languageOf("LICENSE"), null)
+  assert.equal(languageOf("x.constructor"), null)
+  assert.equal(languageOf("toString"), null)
   assert.equal(languageOf("Dockerfile")?.name, "docker")
   assert.equal(languageOf("src/App.TSX")?.name, "typescript")
 })
